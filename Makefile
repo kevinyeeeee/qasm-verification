@@ -15,10 +15,10 @@ feynver:
 	cp dist/build/feynver/feynver ./feynver
 
 generate-data:
-	cabal build tcqasm && python3 generate-data.py benchmarks/newpopl/
+	cabal build tcqasm && python3 generate-data.py benchmarks/oopsla/
 
 regenerate-data:
-	rm -rf generated-data/* && cabal build tcqasm && python3 generate-data.py benchmarks/newpopl/
+	rm -rf generated-data/* && cabal build tcqasm && python3 generate-data.py benchmarks/oopsla/
 
 clean-data:
 	rm -rf generated-data/*
