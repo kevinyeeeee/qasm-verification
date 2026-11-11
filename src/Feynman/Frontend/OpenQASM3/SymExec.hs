@@ -18,6 +18,8 @@ import Data.Map (Map)
 import qualified Data.Map as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
+
+import Data.Map.Merge.Strict
   
 import Data.Functor.Identity (Identity)
 
@@ -35,12 +37,28 @@ import Feynman.Algebra.Polynomial.Multilinear
 import Feynman.Algebra.SArith2
 
 import Feynman.Frontend.OpenQASM3.Core
-import Feynman.Frontend.OpenQASM3.TypeCheck hiding (Env, isConstant, openProcScope, initEnv)
+import Feynman.Frontend.OpenQASM3.TypeCheck hiding (Env, isConstant, openProcScope, closeProcScope, initEnv)
 
 import qualified Feynman.Util.Unicode as U
 
 {- Notes
 
+  Data model:
+    - Classical store maps Variables to (potentially symbolic) values
+    - Quantum heap stores a density operator as pairs of wires:
+          |v><w| x |a><b| --> |v>|w>|a>|b>
+      Indices for qubit i are 2i and 2i+1
+    - Re-writes have to apply on all data and take all data into account
+
+  Execution model:
+    - Three types of contexts: global constants, global store, and local store
+    - Quantum variables and slices evaluate to lists of indicies
+    - Classical variables in r-value context evaluate to their value
+    - In lvalue context, evaluate to a view into the store
+    
+-}
+
+{- Deprecated notes
   1. Eval in Lvalue context to locations, every other context follow to a value
   2. Give instances for Num and Bits on SI, SUI, SB
   3. That would allow us to allocate uint types on the heap as well
@@ -48,25 +66,8 @@ import qualified Feynman.Util.Unicode as U
 -}
 
 {-----------------------------
- Data types
+ Values
  -----------------------------}
-
--- | Monadic interface for symbolic executions
-type SymExecM m = StateT SimEnv m
-
--- | Basic simulator type
-type Simulator = SymExecM Identity
-
--- | Environment type
-type Env = Map ID Value
-
--- | Execution environment
-data SimEnv = SimEnv {
-  pathsum :: Pathsum DMod2,
-  globals :: Env,
-  locals  :: [Env],
-  qwidth  :: Int -- number of allocated qubits
-} deriving (Show)
 
 -- | Types which have a symbolic component
 type SimInteger  = Either Integer (SInt Var) 
@@ -100,6 +101,14 @@ promoteRepr = either (Symbolic . symbolicRepr) (Symbolic)
 -- | Unifies the representation of two symbolic types
 unifyRepr :: SymbolicRepr c t => Either c t -> Either c t -> Either (c,c) (t,t)
 unifyRepr a b  = case (a,b) of
+  (Concrete a', Concrete b') -> Concrete (a',b')
+  (Concrete a', Symbolic b') -> Symbolic (symbolicRepr a', b')
+  (Symbolic a', Concrete b') -> Symbolic (a', symbolicRepr b')
+  (Symbolic a', Symbolic b') -> Symbolic (a', b')
+
+-- | Unifies the representation of two symbolic types
+unifyRepr2 :: (SymbolicRepr c t, SymbolicRepr d v) => Either c t -> Either d v -> Either (c,d) (t,v)
+unifyRepr2 a b  = case (a,b) of
   (Concrete a', Concrete b') -> Concrete (a',b')
   (Concrete a', Symbolic b') -> Symbolic (symbolicRepr a', b')
   (Symbolic a', Concrete b') -> Symbolic (a', symbolicRepr b')
@@ -146,10 +155,10 @@ instance SignBit (SBits a v) v => Bits (Either Integer (SBits a v)) where
 data Value =
     VUnit
   | VUndefined
-  | VLoc Integer
-  | VLocList [Integer]
+  | VLoc Int
+  | VLocList [Int]
   | VInt SimInteger
-  | VUInt SimUInteger
+  | VUInt SimUInteger  -- Also used to store bit registers
   | VBool SimBool
   | VList [Value]
   | VFloat Double
@@ -161,7 +170,122 @@ data Value =
   deriving (Show)
 
 -- | LValues for assignment
-data LValue = LID ID | LLoc Integer | LLocList [Integer] deriving (Show)
+data LValue = LID ID | LSlice ID [Integer] deriving (Show)
+
+-- | Checks whether a given value is symbolic
+isSymbolic :: Value -> Maybe [SBool Var]
+isSymbolic v = case v of
+  VInt  (Right si)  -> return (unWrap si)
+  VUInt (Right sui) -> return (unWrap sui)
+  VBool (Right sb)  -> return [sb]
+  _                 -> Nothing
+
+-- | Checks whether a given value is symbolic
+updateSymbolic :: Value -> [SBool Var] -> Value
+updateSymbolic v xs = case v of
+  VInt  _  -> VInt (Right $ SBits xs)
+  VUInt  _ -> VUInt (Right $ SBits xs)
+  VBool _  -> VBool (Right $ head xs)
+  _        -> v
+
+{-----------------------------
+ Simulation environments
+ -----------------------------}
+
+-- | Monadic interface for symbolic executions
+type SymExecM m = StateT SimEnv m
+
+-- | Basic simulator type
+type Simulator = SymExecM Identity
+
+-- | Store type
+type Store = Map ID Value
+
+-- | Stack frames
+type Frame = [Store]
+
+-- | Execution environment
+data SimEnv = SimEnv {
+  globals  :: Store,
+  inactive :: [Frame],      -- | Inactive stack frames
+  active   :: Frame,        -- | Active stack frame
+  qheap    :: Pathsum DMod2,
+  fresher  :: Map ID Int    -- | Per-variable freshness
+} deriving (Show)
+
+-- Testing testing
+test_frame1 = [Map.fromList [("a", VBool (Right $ ofVar $ PVar 0))]]
+test_frame2 = [Map.fromList [("a", VBool (Right $ ofVar $ FVar "a"))]]
+test_frame3 = [Map.fromList [("c", VFloat 2.0),
+                             ("a", VBool (Right $ ofVar $ FVar "a"))]]
+test_frame4 = [Map.fromList [("d", VInt $ Right (SBits [ofVar (FVar "x"), ofVar (FVar "y") + ofVar (PVar 1)]))]]
+
+test_env1 = SimEnv Map.empty [] test_frame1 (fresh .> hgate .> hgate) Map.empty
+test_env2 = SimEnv Map.empty [test_frame2] [Map.empty] (fresh .> hgate .> hgate) Map.empty
+test_env3 = SimEnv Map.empty [] test_frame3 (fresh .> hgate .> hgate) Map.empty
+test_env4 = SimEnv Map.empty [test_frame3] test_frame4 (fresh .> hgate .> hgate) Map.empty
+test_env5 = SimEnv Map.empty [test_frame1, test_frame2] test_frame3 (fresh .> hgate .> hgate) Map.empty
+
+-- | Pretty print a store
+ppStore :: String -> Store -> [String]
+ppStore pref = map ppBinding . Map.toList where
+  ppBinding (a,b) = pref ++ show a ++ "\t\t --> " ++ show b
+
+-- | Pretty print a stack frame
+ppFrame :: String -> Frame -> [String]
+ppFrame pref = intercalate ["---"] . map (ppStore pref)
+
+-- | Pretty print an environment
+ppEnv :: SimEnv -> [String]
+ppEnv env = ["Globals:"] ++ ppStore "\t" (globals env) ++
+            ["Active frame:"] ++ ppFrame "\t" (active env) ++
+            concatMap (\(frame, i) -> ["Inactive #" ++ show i ++ ":"] ++ ppFrame "\t" frame) (zip (inactive env) [1..]) ++
+            ["Heap:"] ++ ["\t" ++ show (qheap env)]
+
+-- | Shortcut for printing
+printEnv :: SimEnv -> IO ()
+printEnv = mapM_ putStrLn . ppEnv
+
+-- | Squashes all symbolic values onto a single pathsum for re-writing
+compress :: SimEnv -> (Pathsum DMod2, Int, [[Map ID (Int, Int)]])
+compress env = foldr go (qheap env, outDeg (qheap env), []) frames where
+  frames = active env : inactive env
+
+  go frame (ps, trim, framerefs) =
+    let (ps', frameref) = foldr goScope (ps, []) frame in
+      (ps', trim, frameref:framerefs)
+
+  goScope scope (ps, scoperefs) =
+    let (ps', scoperef) = foldr absorb (ps, Map.empty) (Map.toList scope) in
+      (ps', scoperef:scoperefs)
+
+  absorb (id, val) (ps, ref) = case isSymbolic val of
+    Nothing -> (ps, ref)
+    Just xs ->
+      let ps' = ps { outDeg = outDeg ps + (length xs),
+                     outVals = outVals ps ++ xs }
+      in
+        (ps', Map.insert id (outDeg ps, length xs) ref)
+
+-- | Reverses compress
+decompress :: SimEnv -> (Pathsum DMod2, Int, [[Map ID (Int, Int)]]) -> SimEnv
+decompress env (ps, trim, refs) = env { inactive = inactive',
+                                        active   = active',
+                                        qheap    = ps' }
+  where ps'       = ps { outDeg = outDeg ps - trim,
+                         outVals = take trim $ outVals ps }
+        active'   = updateFr (active env, head refs)
+        inactive' = map updateFr $ zip (inactive env) (tail refs)
+
+        updateFr  = map (uncurry update) . (uncurry zip)
+        update    = merge preserveMissing dropMissing (zipWithMatched rule)
+
+        rule _ o (s,l) = updateSymbolic o (take l $ drop s $ outVals ps)
+
+-- | Simplifies a symbolic environment
+simplifyEnv :: SimEnv -> SimEnv
+simplifyEnv env = decompress env (grind ps, trim, ref) where
+  (ps, trim, ref) = compress env
 
 {-----------------------------
  Data utilities
@@ -199,11 +323,13 @@ resolveInt val = case val of
   VBool sb -> if (castS $ concretize sb) then 1 else 0
   _        -> error "Unexpected non-integral expression"
 
+{- Deprecated
 -- | Resolves an l-value to a location
 resolveLoc :: LValue -> Integer
 resolveLoc lval = case lval of
   LLoc i -> fromIntegral i
   _      -> error "Unexpected lvalue expression"
+-}
 
 -- | Promotes a bit to an int
 intOfBit :: Bool -> Integer
@@ -215,26 +341,33 @@ intOfBit b = if b then 1 else 0
 
 -- | Initial environment
 initEnv :: SimEnv
-initEnv = SimEnv (ket []) Map.empty [Map.empty] 0
+initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty
 
 -- | Opens a new local scope
 openScope :: Simulator ()
-openScope = modify $ \env -> env { locals = Map.empty : locals env }
+openScope = modify $ \env -> env { active = Map.empty : active env }
 
 -- | Closes the current local scope
 closeScope :: Simulator ()
-closeScope = modify $ \env -> env { locals = tail $ locals env }
+closeScope = modify $ \env -> env { active = tail $ active env }
 
 -- | Opens a new procedure scope
-openProcScope :: Simulator [Env]
-openProcScope = do
-  env <- get
-  put $ env { locals = Map.empty : locals env }
-  return $ locals env
+openProcScope :: Simulator ()
+openProcScope = modify $ \env -> env { active = [Map.empty],
+                                       inactive = active env : inactive env }
 
 -- | Restores the local scope after a procedure
-restoreScope :: [Env] -> Simulator ()
-restoreScope e = modify $ \env -> env { locals = e }
+closeProcScope :: Simulator ()
+closeProcScope = modify $ \env -> env { active   = head (inactive env),
+                                        inactive = tail (inactive env) }
+
+-- | Finds a binding in the environment
+searchBinding :: ID -> Simulator Value
+searchBinding id = do
+  res <- gets $ \env -> msum . map (Map.lookup id) $ (globals env : active env)
+  case res of
+    Nothing -> error $ "Fatal: no binding found for " ++ show id
+    Just v  -> return v
 
 -- | Adds a binding to the environment
 declare :: Bool -> ID -> Value -> Simulator ()
@@ -242,117 +375,109 @@ declare isGlobal id val = case isGlobal of
   True ->  modify $ \env -> env { globals = Map.insert id val (globals env) }
   False -> do
     env <- get
-    let (b:bs) = locals env
-    put $ env { locals = (Map.insert id val b) : bs }
+    let (b:bs) = active env
+    put $ env { active = (Map.insert id val b) : bs }
 
 -- | Binds parameters of a function
 declareParams :: [(ID, Type)] -> [Value] -> Simulator ()
 declareParams params args = mapM_ go $ zip params args where
   go ((id,_), val) = declare False id val
     
--- | Finds a binding in the environment
-searchBinding :: ID -> Simulator Value
-searchBinding id = do
-  res <- gets $ \env -> msum . map (Map.lookup id) $ (globals env : locals env)
-  case res of
-    Nothing -> error $ "Fatal: no binding found for " ++ show id
-    Just v  -> return v
+-- | Returns a fresh symbolic identifier for a variable
+freshen :: ID -> Simulator String
+freshen vid = do
+  vnum <- gets (Map.findWithDefault 0 vid . fresher)
+  modify $ \env -> env { fresher = Map.insert vid (vnum+1) (fresher env) }
+  case vnum of
+    0 -> return vid
+    _ -> return $ vid ++ "_" ++ show vnum
 
-{-----------------------------
- Heap-specific
- -----------------------------}
+-- | Gives the unicode representation of the ith offset of v
+index :: ID -> Integer -> String
+index v i = U.sub v i
 
--- | Allocates a new variable
-allocVar :: ID -> Type -> Simulator Value
-allocVar id typ = case typ of
-  TBool         -> return VUndefined
+-- | Initilizes a new variable
+initializeVar :: ID -> Type -> Simulator Value
+initializeVar id typ = case typ of
+  TBool         -> do
+    id' <- freshen id
+    return . VBool . Symbolic $ ofVar (FVar id')
   TCReg l       -> do
-    id <- freshen id
-    allocHeap False id l
+    id' <- freshen id
+    return . VUInt . Symbolic $ SBits [genPoly id' i | i <- [0..l-1]]
+  TUInt (Just l) -> do
+    id' <- freshen id
+    return . VUInt . Symbolic $ SBits [genPoly id' i | i <- [0..l-1]]
+  TInt (Just l) -> do
+    id' <- freshen id
+    return . VInt . Symbolic $ SBits [genPoly id' i | i <- [0..l-1]]
   TQBit         -> do
-    id <- freshen id
-    ~(VLocList [x]) <- allocHeap True id 1
+    id' <- freshen id
+    ~(VLocList [x]) <- allocHeap id' 1
     return $ VLoc x
   TQReg l       -> do
-    id <- freshen id
-    allocHeap True id l
+    id' <- freshen id
+    allocHeap id' l
+  _ -> return VUndefined
   TUInt Nothing -> return VUndefined
-  TUInt (Just l)-> do
-    id <- freshen id
-    return $ VUInt $ Symbolic $ SBits [ofVar (FVar $ fvar id i) | i <- [0..l-1]]
   TInt Nothing  -> return VUndefined
-  TInt (Just l) -> do
-    id <- freshen id
-    return $ VInt $ Symbolic $ SBits [ofVar (FVar $ fvar id i) | i <- [0..l-1]]
   TAngle _      -> return VUndefined
   TFloat _      -> return VUndefined
   TCmplx _      -> return VUndefined
+  where genPoly id i = ofVar (FVar $ index id i)
 
--- | Allocates space on the heap
-allocHeap :: Bool -> ID -> Integer -> Simulator Value
-allocHeap False pref size = do
-  env <- get
-  let offset = outDeg $ pathsum env
-  let st     = ket $ [ofVar (fvar pref i) | i <- [0..size-1]]
-  let ps'    = pathsum env .> embed st offset (\i -> i) (\i -> i + offset)
-  put $ env { pathsum = ps' }
-  return $ VLocList [i + (toInteger offset) | i <- [0..size-1]]
-allocHeap True pref size = do
-  env <- get
-  let offset = qwidth env
-  let st  = ket $ [ofVar (fvar pref i) | i <- [0..size-1]] ++
-                  [ofVar (fvar (pref ++ "'") i) | i <- [0..size-1]]
-  let ps' =
-        let idx i = if i < (fromIntegral size) then i + offset else i + 2*offset in
-          pathsum env .> embed st (outDeg $ pathsum env) (\i -> i) idx
-  put $ env { pathsum = ps', qwidth = offset + (fromIntegral size) }
-  return $ VLocList [i + (toInteger offset) | i <- [0..size-1]]
+-- | Replaces a value in the active frame
+updateEnv :: ID -> Value -> Simulator ()
+updateEnv id val = modify $ \env -> env { active = go (active env) } where
+  go []     = []
+  go (x:xs) = case Map.lookup id x of
+    Just _  -> Map.insert id val x : xs
+    Nothing -> x : go xs
 
--- | Allocates space on the heap
-allocWith :: Bool -> [SBool String] -> Simulator Value
-allocWith b xs = do
-  env <- get
-  let size   = if b then (length xs) `div` 2 else length xs
-  let offset = if b then qwidth env else (outDeg $ pathsum env)
-  let outI i = if b then
-                 (if i < size then i + offset else i + 2*offset)
-               else
-                 i + offset
-  let ps' = pathsum env .> embed (ket xs) (outDeg $ pathsum env) (\i -> i) outI
-  put $ env { pathsum = ps' }
-  return $ VLocList [toInteger (i + offset) | i <- [0..size-1]]
-
--- | Freshens a variable identifier
-freshen :: ID -> Simulator ID
-freshen vid = do
-  fvars <- gets (Set.fromList . map removeSubs . freeVars . pathsum)
-  return . fromJust . find (`Set.notMember` fvars) $ (vid:[vid ++ (show i) | i <- [1..]])
-  where removeSubs = takeWhile (`notElem` subscripts)
-        subscripts = concat [U.subscript i | i <- [0..9]]
-
--- | Looks up the value at a particular location in memory
-lookupLoc :: Integer -> Simulator (SBool Var)
-lookupLoc i = gets $ (!!(fromIntegral i)) . outVals . pathsum
-
--- | Gives the unicode representation of the ith offset of v
-fvar :: ID -> Integer -> String
-fvar v i = U.sub v i
-
--- | Retrieves the number of qubits on the heap
-getQWidth :: Simulator Int
-getQWidth = gets qwidth
-
--- | Retrieves the number of classical bits on the heap
-getCWidth :: Simulator Int
-getCWidth = gets $ \env -> outDeg (pathsum env) - 2*(qwidth env)
-
--- | Index of pathsum where classical registers start
-getCOffset :: Simulator Int
-getCOffset = gets $ \env -> 2*(qwidth env)
+-- | Assigns a value to an access path
+assignL :: Value -> LValue -> Value -> Simulator ()
+assignL old (LID id) val = updateEnv id val
+assignL old (LSlice id lst) (VUInt v) = updateEnv id val' where
+  val' = case old of
+    VUInt o -> case unifyRepr o v of
+      Concrete (i, j)             -> VUInt $ Concrete $ setCBits i j
+      Symbolic (SBits i, SBits j) -> VUInt $ Symbolic $ convertSign $ setSBits i j
+    VInt o  -> case unifyRepr2 o v of
+      Concrete (i, j)             -> VInt $ Concrete $ setCBits i j
+      Symbolic (SBits i, SBits j) -> VInt $ Symbolic $ convertSign $ setSBits i j
+  setCBits i j = foldl' go i $ zip (map fromInteger lst) [0..] where
+    go i (iidx, jidx) =
+      if testBit j jidx then setBit i iidx else clearBit i iidx
+  setSBits i j = SBits $ foldl' go i $ zip (map fromInteger lst) [0..] where
+    go i (iidx, jidx) =
+      let (xs,xs') = splitAt iidx i in
+        xs ++ [j!!jidx] ++ tail xs'
 
 {-----------------------------
  Path sum utilities
  -----------------------------}
+
+-- | Retrieves the number of qubits on the heap
+heapWidth :: Simulator Int
+heapWidth = gets ((`div` 2) . outDeg . qheap)
+
+-- | Index of the prime qubit
+prime :: (Integral a, Integral b) => a -> b
+prime i = fromIntegral $ i*2
+
+-- | Index of the dual qubit
+dual :: (Integral a, Integral b) => a -> b
+dual i = fromIntegral $ i*2 + 1
+
+-- | Allocates space on the heap
+allocHeap :: String -> Integer -> Simulator Value
+allocHeap pref size =
+  let initSt = \i -> [ofVar (index pref i), ofVar (index (pref ++ "'") i)]
+      initPS = ket $ concatMap initSt [0..size-1]
+  in do
+    loc <- heapWidth
+    modify $ \env -> env { qheap = (qheap env) <> initPS }
+    return $ VLocList [loc..loc+(fromInteger size)-1]
 
 -- | Standard library
 stdlib :: Map ID ([Value] -> Pathsum DMod2)
@@ -388,21 +513,23 @@ stdlib = Map.fromList $
           _ -> error "Invalid angle"
 
 -- | Resets a qubit
-resetQ :: SBool Var -> Integer -> Simulator ()
-resetQ p i = modify $ \env -> env { pathsum = reset (qwidth env) (pathsum env) }
-  where reset n = applyPControlled resetGate p [fromInteger i, fromInteger i + n - 1]
+resetQ :: Integral a => SBool Var -> a -> Simulator ()
+resetQ p i = modify $ \env -> env { qheap = reset (qheap env) } where
+  reset = applyPControlled resetGate p [prime i, dual i]
 
 -- | Measures a qubit and return the (symbolic) result
-measureQ :: SBool Var -> Integer -> Simulator (SBool Var)
+measureQ :: Integral a => SBool Var -> a -> Simulator (SBool Var)
 measureQ p i = do
-  modify $ \env -> env { pathsum = measure (qwidth env) (pathsum env) }
-  gets $ \env -> (outVals $ pathsum env)!!(fromInteger i)
-  where measure n = applyPControlled measureGate p [fromInteger i, fromInteger i + n - 1]
+  modify $ \env -> env { qheap = measure (qheap env) }
+  gets $ \env -> (outVals $ qheap env)!!(prime i)
+  where measure = applyPControlled measureGate p [prime i, dual i]
 
+{-
 -- | Applies a path sum (e.g. a summary) to a list of parameters
 applyBlock :: SBool Var -> [Integer] -> Pathsum DMod2 -> Simulator ()
-applyBlock p offsets ps = modify $ \env -> env { pathsum = f (pathsum env) } where
+applyBlock p offsets ps = modify $ \env -> env { qheap = f (qheap env) } where
   f = applyPControlled ps p (map fromIntegral offsets)
+-}
 
 -- | Generates a path sum for a basic gate
 generateGate :: ID -> [Value] -> Simulator (Pathsum DMod2)
@@ -417,11 +544,11 @@ generateGate id cargs = case Map.lookup id stdlib of
         -- env <- get
         -- put $ env { pathsum = mempty, qwidth = 0, locals = [Map.empty] }
         -- bindParams (zip params (repeat (TAngle Nothing))) cargs
-        
+
 {-----------------------------
  Casting & data operations
  -----------------------------}
-
+  
 -- | Casts a value of one type as another type
 castValue :: Type -> Value -> Simulator Value
 castValue ty val = case ty of
@@ -436,16 +563,12 @@ castValue ty val = case ty of
     VInt i      -> return . VInt $ applyUnary (id) (setWidthM m) i
     VUInt i     -> return . VInt $ applyUnary (id) (setWidthM m . promoteUnsigned) i
     VFloat f    -> return . VInt . Concrete . truncate $ f
-    VLoc l      -> lookupLoc l >>= return . VInt . Symbolic . setWidthM m . SBits . (:[])
-    VLocList xs -> mapM lookupLoc xs >>= return . VInt . Symbolic . setWidthM m . SBits
 
   TUInt m -> case val of
     VBool b     -> return . VUInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[])) b
     VInt i      -> return . VUInt $ applyUnary (unsign) (setWidthM m . convertSign) i
     VUInt i     -> return . VUInt $ applyUnary (id) (setWidthM m) i
     VFloat f    -> return . VUInt . Concrete . truncate $ f
-    VLoc l      -> lookupLoc l >>= return . VUInt . Symbolic . setWidthM m . SBits . (:[])
-    VLocList xs -> mapM lookupLoc xs >>= return . VUInt . Symbolic . setWidthM m . SBits
 
   TFloat _ -> case val of
     VInt si  -> return . VFloat . fromIntegral . castS . concretize $ si
@@ -456,11 +579,9 @@ castValue ty val = case ty of
   TAngle _ -> case val of
     VFloat f  -> return . VFloat $ f / pi
 
-  -- Allocate space in memory
   TCReg m -> case val of
     VInt  i     -> return . VBool . applyUnary (/= 0) (flip testBitS 0) $ i
     VUInt i     -> return . VBool . applyUnary (/= 0) (flip testBitS 0) $ i
-    VLocList ks -> return val
 
   _ -> error "Runtime cast error"
   
@@ -469,7 +590,6 @@ castValue ty val = case ty of
           False -> i
         setWidthM Nothing  si = si
         setWidthM (Just m) si = setWidth si (fromIntegral m)
-
 {-----------------------------
  Simulation
  -----------------------------}
@@ -518,29 +638,14 @@ evalModifiers = liftM (foldr (.) (\x -> x)) . mapM go where
 
 -- | Evaluates an access path
 evalAP :: SBool Var -> AccessPath ElaboratedType -> Simulator LValue
-evalAP p ap = error "unimplemented"
-  {-
-  case ap of
-  AVar _ vid -> do
-    binding <- searchBinding vid
-    case binding of
-      VLoc i      -> LLoc i
-      VLocList xs -> LLocList xs
-      _           -> LID vid
+evalAP p (AVar _ vid)          = return $ LID vid
+evalAP p ap@(AIndex _ vid idx) = evalExpr p idx >>= return . LSlice vid . go
+  where go idx = case idx of
+          VInt  (Concrete i) -> [i]
+          VUInt (Concrete i) -> [i]
+          VList xs -> concatMap go xs
+          _ -> error $ "Symbolic or non-integral index in expression " ++ prettyPrintAP ap
 
-  AIndex _ vid idx -> do                      -- NOTE: idx can be a range or set of indices
-    binding <- searchBinding vid
-    i <- liftM idxOfValue $ evalExpr p idx
-    case binding of
-      Nothing -> error $ "No binding for variable " ++ show vid
-      Just b  -> return $ deref (valueOfBinding b) i
-
-  -- deprecated
-  AList _ aps -> do
-    aps' <- mapM (evalAP p) aps
-    return $ VList aps'
--}
-  
 -- | Evaluates an expression
 evalExpr :: SBool Var -> Expr ElaboratedType -> Simulator Value
 evalExpr p expr = case expr of
@@ -597,10 +702,10 @@ evalExpr p expr = case expr of
     case binding of
       VProc _ Nothing _ (Just summary) -> error "unimplemented"
       VProc params _ body Nothing      -> do
-        locals <- openProcScope
+        openProcScope
         declareParams params args'
         ret <- simStmt p body
-        restoreScope locals
+        closeProcScope
         case ret of
           Nothing -> return VUnit
           Just v  -> return v
@@ -740,7 +845,7 @@ simDecl decl = case decl of
 
   DVar vid typ Nothing False -> do
       typ <- evalType typ
-      val <- allocVar vid typ
+      val <- initializeVar vid typ
       declare False vid val
 
   DDef did dparams dreturns dbody -> do
@@ -803,15 +908,23 @@ simStmt p stmt = case stmt of
                      else
                        error "invalid stmt in symbolic branch"
 
-  SAssign _ ap expr -> error "unimplemented"
+  SAssign _ ap expr -> do
+    ap' <- evalAP p ap
+    let root = case ap' of
+          LID v      -> v
+          LSlice v _ -> v
+    binding <- searchBinding root
+    expr' <- evalExpr p expr
+    assignL binding ap' expr'
+    return Nothing
     
-  SGateCall _ mods gid cs qs -> do
+  SGateCall _ mods gid cs qs -> error "unimplemented" {-do
     cs'  <- mapM (evalExpr p) cs
     qs'  <- mapM (liftM resolveLoc . evalAP p) qs
     mod' <- evalModifiers mods
     gate <- generateGate gid cs'
     applyBlock p qs' (mod' gate)
-    return Nothing
+    return Nothing -}
       
   SAnnotated _ annots stmt   -> simStmt p stmt
 
@@ -832,4 +945,4 @@ simProg (Prog _ stmts) =
 simulate :: Prog ElaboratedType -> IO ()
 simulate prog = do
   let (_,env) = runState (simProg prog) initEnv
-  print env
+  printEnv env

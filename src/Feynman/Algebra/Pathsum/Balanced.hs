@@ -242,9 +242,13 @@ set lens b = over lens (const b)
 identity :: (Eq g, Num g) => Int -> Pathsum g
 identity n = Pathsum 0 n n 0 0 [ofVar (IVar i) | i <- [0..n-1]]
 
+-- | Construct a basis state
+basis :: (Eq g, Num g) => [SBool Var] -> Pathsum g
+basis xs = Pathsum 0 0 (fromIntegral $ length xs) 0 0 xs
+
 -- | Construct a (symbolic) state
 ket :: (Eq g, Num g) => [SBool String] -> Pathsum g
-ket xs = Pathsum 0 0 (fromIntegral $ length xs) 0 0 $ map (rename FVar) xs
+ket = basis . map (rename FVar)
 
 -- | Initialize a fresh ancilla
 initialize :: (Eq g, Num g) => FF2 -> Pathsum g
