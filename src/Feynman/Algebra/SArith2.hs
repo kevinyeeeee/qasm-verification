@@ -361,6 +361,10 @@ sEq s t = go $ unifyWidth s t where
   go (SBits s, SBits t) = foldl (*) 1 $ zipWith iff s (t ++ repeat 0)
   iff p q               = 1 + p + q
 
+-- | Not equal
+sNEq :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBool v
+sNEq s t = 1 + sEq s t
+
 {---------------------------
  Testing
  ----------------------------}

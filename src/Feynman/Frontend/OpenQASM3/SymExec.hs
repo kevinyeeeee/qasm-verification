@@ -399,6 +399,9 @@ index v i = U.sub v i
 -- | Initilizes a new variable
 initializeVar :: ID -> Type -> Simulator Value
 initializeVar id typ = case typ of
+  TBit          -> do
+    id' <- freshen id
+    return . VBool . Symbolic $ ofVar (FVar id')
   TBool         -> do
     id' <- freshen id
     return . VBool . Symbolic $ ofVar (FVar id')
@@ -552,10 +555,14 @@ generateGate id cargs = case Map.lookup id stdlib of
 -- | Casts a value of one type as another type
 castValue :: Type -> Value -> Simulator Value
 castValue ty val = case ty of
+  TBit -> castValue TBool val
+  TRange t -> case val of
+    VList xs -> VList <$> mapM (castValue t) xs;
+    _ -> error "Range conversion requires a list"
   TBool -> case val of
     VBool _  -> return val
-    VInt  i  -> return . VBool $ applyUnary (/= 0) (flip testBitS 0) i
-    VUInt  i -> return . VBool $ applyUnary (/= 0) (flip testBitS 0) i
+    VInt  i  -> return . VBool $ applyUnary (/= 0) (sNEq 0) i
+    VUInt  i -> return . VBool $ applyUnary (/= 0) (sNEq 0) i
     VFloat f -> return . VBool . Concrete $ f /= 0.0
       
   TInt m -> case val of
@@ -577,11 +584,12 @@ castValue ty val = case ty of
     VBool sb -> return . VFloat . fromIntegral . intOfBit . castS . concretize $ sb
 
   TAngle _ -> case val of
-    VFloat f  -> return . VFloat $ f / pi
+    VFloat f  -> return . VFloat $ f
 
   TCReg m -> case val of
-    VInt  i     -> return . VBool . applyUnary (/= 0) (flip testBitS 0) $ i
-    VUInt i     -> return . VBool . applyUnary (/= 0) (flip testBitS 0) $ i
+    VInt i -> return . VUInt $ applyUnary id (setWidthM (Just m) . convertSign) i
+    VUInt i -> return . VUInt $ applyUnary id (setWidthM (Just m)) i
+    VBool b -> return . VUInt $ applyUnary intOfBit (setWidthM (Just m) . SBits . (:[])) b
 
   _ -> error "Runtime cast error"
   
@@ -598,6 +606,7 @@ castValue ty val = case ty of
 evalType :: TypeExpr ElaboratedType -> Simulator Type
 evalType typ = case typ of
   TQBit -> return TQBit
+  TBit -> return TBit
   TBool -> return TBool
   TUnit -> return TUnit
 
@@ -655,7 +664,7 @@ evalExpr p expr = case expr of
   EBool _ b    -> return $ VBool $ Concrete b 
   EPi _        -> return $ VFloat pi
   EIm _        -> return $ VCmplx (0 :+ 1)
-  EBits _ bs   -> return $ VUInt $ Symbolic $ SBits (map (\b -> if b then 1 else 0) bs)
+  EBits _ bs   -> return $ VUInt $ Symbolic $ SBits (map (\b -> if b then 1 else 0) (reverse bs))
 
   ECast _ t e  -> do
     t' <- evalType t
@@ -687,14 +696,15 @@ evalExpr p expr = case expr of
       Just s  -> return $ VList [ VInt (Concrete $ toInteger i) | i <- [start', start'+s .. stop']]
       Nothing -> return $ VList [ VInt (Concrete $ toInteger i) | i <- [start'..stop'] ]
 
-  EUOp _ uop a -> do
+  EUOp annotation uop a -> do
     v <- evalExpr p a
-    evalUop uop v
+    evalUop uop v >>= castValue (ty annotation)
 
   EBOp t a bop b -> do
     v1 <- evalExpr p a
     v2 <- evalExpr p b
-    evalBop v1 bop v2
+    result <- evalBop v1 bop v2
+    if isQuantum (ty t) then return result else castValue (ty t) result
 
   ECall _ id args -> do
     binding <- searchBinding id
@@ -715,6 +725,7 @@ evalExpr p expr = case expr of
 -- | Evaluates a unary operator on a value
 evalUop :: UOp -> Value -> Simulator Value
 evalUop op val = case (op, val) of
+  (LogicalNotOp, _) -> evalUop NegOp val
   (SinOp, VFloat f) -> return . VFloat $ sin f
   (CosOp, VFloat f) -> return . VFloat $ cos f
   (TanOp, VFloat f) -> return . VFloat $ tan f
@@ -743,6 +754,14 @@ evalUop op val = case (op, val) of
 -- | Evaluates a binary operator on values
 evalBop :: Value -> BinOp -> Value -> Simulator Value
 evalBop v1 op v2 = case (op, v1, v2) of
+  (LogicalAndOp, _, _)          -> evalBop v1 AndOp v2
+  (LogicalOrOp, _, _)           -> evalBop v1 OrOp v2
+
+  (ModFnOp, VFloat a, VFloat b) ->
+    let d = fromInteger (truncate $ a/b) in
+      return (VFloat $ a-b*d)
+  (ModFnOp, _, _)               -> evalBop v1 ModOp v2
+
   (AndOp, VBool b1, VBool b2)   -> return . VBool $ applyBinary (&&) (*) b1 b2
   (AndOp, VInt i1, VInt i2)     -> return . VInt $ i1 .&. i2
   (AndOp, VUInt i1, VUInt i2)   -> return . VUInt $ i1 .&. i2
@@ -832,6 +851,7 @@ evalBop v1 op v2 = case (op, v1, v2) of
 -- | Simulates a declaration
 simDecl :: Decl ElaboratedType -> Simulator ()
 simDecl decl = case decl of
+  DIO _ name typ -> simDecl (DVar name typ Nothing False)
 
   DVar vid typ maybeExpr True -> do
       _   <- evalType typ
@@ -865,6 +885,7 @@ simDecl decl = case decl of
 simStmt :: SBool Var -> Stmt ElaboratedType -> Simulator (Maybe Value)
 simStmt p stmt = case stmt of
   SSkip _                    -> return Nothing
+  SInclude _ _               -> return Nothing
   SBarrier _ _               -> return Nothing
   SPragma _ _                -> return Nothing
 
