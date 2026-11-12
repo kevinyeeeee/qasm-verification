@@ -531,7 +531,7 @@ tokenIntegerVal tok = case tok of
   OctalIntegerLiteralToken str -> digits 8 (drop 2 str)
   DecimalIntegerLiteralToken str -> digits 10 str
   HexIntegerLiteralToken str -> digits 16 (drop 2 str)
-  _ -> 0
+  _ -> error ("tokenIntegerVal: expected an integer literal, got " ++ show tok)
   where digits base = foldl (\n c -> n*base + toInteger (digitToInt c)) 0 . filter (/= '_')
 
 tokenFloatVal :: Token -> Double
@@ -539,21 +539,29 @@ tokenFloatVal tok = case tok of
   FloatLiteralToken str -> number str
   PiLiteralToken _ -> pi
   ImaginaryLiteralToken str -> number (takeWhile (/= 'i') str)
-  _ -> 0
+  _ -> error ("tokenFloatVal: expected a floating-point literal, got " ++ show tok)
   where
     number raw = let str = filter (\c -> c /= '_' && not (isSpace c)) raw
-                     normalized = if take 1 str == "." then '0':str else str
+                     leading = if take 1 str == "." then '0':str else str
+                     (mantissa, exponent) = break (`elem` "eE") leading
+                     -- Haskell's reader needs a digit after the decimal point,
+                     -- including before an exponent: 1.e2 becomes 1.0e2.
+                     normalized = mantissa ++ trailingZero mantissa ++ exponent
                  in case readFloat normalized of
                    [(val, "")] -> val
-                   _ -> 0
+                   _ -> error ("tokenFloatVal: invalid numeric literal " ++ show raw)
+    trailingZero str = case reverse str of
+      '.':_ -> "0"
+      _ -> ""
 
 tokenBooleanVal :: Token -> Bool
-tokenBooleanVal (BooleanLiteralToken str) = str == "true"
-tokenBooleanVal _ = False
+tokenBooleanVal (BooleanLiteralToken "true") = True
+tokenBooleanVal (BooleanLiteralToken "false") = False
+tokenBooleanVal tok = error ("tokenBooleanVal: expected a Boolean literal, got " ++ show tok)
 
 tokenBitstringVal :: Token -> [Bool]
 tokenBitstringVal (BitstringLiteralToken str) = map (== '1') (filter (`elem` "01") str)
-tokenBitstringVal _ = []
+tokenBitstringVal tok = error ("tokenBitstringVal: expected a bit-string literal, got " ++ show tok)
 
 tokenTimingVal :: Token -> Timing
 tokenTimingVal (TimingLiteralToken str) = undefined
