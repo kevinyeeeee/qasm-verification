@@ -468,12 +468,20 @@ tcDecl decl = case decl of
       xs | all isQReg xs -> assign var (pureType $ TQReg (foldr (\(TQReg i) -> (+i)) 0 xs))
       _ -> logMsg "Type error: aliased values should be qbit or qreg type"
     return $ DAlias var exprs
+
+  DIO io var typ -> do
+    typ <- resolveType typ
+    assign var (pureType typ)
+    return $ DIO io var (asTypeExpr' typ)
     
 
 -- | Statement type checking. Expands some statements
 --   to lists of statements
 tcStmt :: Stmt Location -> TC (Stmt ElaboratedType)
 tcStmt stmt = case stmt of
+  -- TODO: deal with includes
+  SInclude loc fp -> return $ SInclude unitTy fp
+
   SSkip loc -> return $ SSkip unitTy
 
   SDeclare loc decl -> liftM (SDeclare unitTy) $ tcDecl decl
@@ -550,6 +558,8 @@ tcStmt stmt = case stmt of
     return $ SAnnotated unitTy annots stmt
 
   SPragma loc str -> return $ SPragma unitTy str
+
+  _ -> error $ "Unhandled statement " ++ show stmt
 
   where unitTy = pureType TUnit
     
@@ -889,6 +899,7 @@ resolveType typ = case typ of
   TCReg expr       -> tcSize expr >>= return . TCReg
   TQBit            -> return TQBit
   TQReg expr       -> tcSize expr >>= return . TQReg
+  TBit             -> return TBit
   TBool            -> return TBool
   TUInt expr       -> mapM tcSize expr >>= return . TUInt
   TInt expr        -> mapM tcSize expr >>= return . TInt
@@ -899,6 +910,7 @@ resolveType typ = case typ of
   TRange ty        -> resolveType ty >>= return . TRange
   TGate nc nq      -> return $ TGate nc nq
   TProc at rt      -> pure TProc <*> mapM resolveType at <*> mapM resolveType rt
+  _                -> error $ "invalid type " ++ show typ
 
   where
 
