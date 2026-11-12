@@ -58,14 +58,17 @@ data UOp = SinOp
          | SqrtOp
          | RealOp
          | ImOp
-         | NegOp -- ~, !
+         | LogicalNotOp -- !
+         | NegOp -- ~
          | UMinusOp -- -
          | PopcountOp -- popcount
          deriving (Eq, Show)
 
 -- | Binary operators
-data BinOp = AndOp -- &, &&
-           | OrOp  -- |, ||
+data BinOp = LogicalAndOp -- &&
+           | LogicalOrOp -- ||
+           | AndOp -- &
+           | OrOp  -- |
            | XorOp -- ^
            | LShiftOp  -- <<
            | RShiftOp -- >>
@@ -81,6 +84,7 @@ data BinOp = AndOp -- &, &&
            | MinusOp -- -
            | TimesOp -- *
            | DivOp -- / 
+           | ModFnOp -- mod()
            | ModOp -- %
            | PowOp -- **
            | ConcatOp -- ++, not used in openQASM 3 spec
@@ -94,6 +98,7 @@ data TypeExpr' a = TCReg  a
                  | TQBit          
                  | TQReg  a
                  -- Classical types
+                 | TBit
                  | TBool
                  | TUInt  (Maybe a)
                  | TInt   (Maybe a)
@@ -116,6 +121,7 @@ asTypeExpr a typ = case typ of
   TCReg i        -> TCReg (EInt a i)
   TQBit          -> TQBit
   TQReg i        -> TQReg (EInt a i)
+  TBit           -> TBit
   TBool          -> TBool
   TUInt i        -> TUInt (fmap (EInt a) i)
   TInt  i        -> TInt (fmap (EInt a) i)
@@ -147,6 +153,7 @@ isQuantum typeexpr = case typeexpr of
 -- | Classifies types as bit-like
 isBitvec :: TypeExpr' a -> Bool
 isBitvec typeexpr = case typeexpr of
+  TBit            -> True
   TCReg i         -> True
   TBool           -> True
   TUInt  (Just i) -> True
@@ -157,6 +164,7 @@ isBitvec typeexpr = case typeexpr of
 -- | Classifies types as comparable
 isComparable :: TypeExpr' a -> Bool
 isComparable typeexpr = case typeexpr of
+  TBit          -> True
   TCReg i       -> True
   TBool         -> True
   TUInt  _      -> True
@@ -261,11 +269,13 @@ data Decl a =
   | DGate { gid :: ID, gparams :: [ID], gqargs :: [ID], gbody :: Stmt a }
   | DExtern { eid :: ID, eparams :: [(TypeExpr a)], ereturns :: Maybe (TypeExpr a) }
   | DAlias { aid :: ID, aexps :: [(Expr a)] }
+  | DIO Bool ID (TypeExpr a) -- True for input, False for output
   deriving (Eq, Show)
 
 -- | Statements
 data Stmt a =
     SSkip a
+  | SInclude a FilePath
   | SDeclare a (Decl a)
   | SBarrier a [AccessPath a]
   | SBlock a [Stmt a]
@@ -296,6 +306,7 @@ declID decl = case decl of
   (DDef id _ _ _) -> id
   (DExtern id _ _) -> id
   (DAlias id _) -> id
+  (DIO _ id _) -> id
 
 -- | Applies a monadic computation to a list of nodes
 inLst :: (S.ParseNode -> Either ErrMsg b) -> S.ParseNode -> Either ErrMsg [b]
@@ -315,6 +326,7 @@ prettyPrint (Prog (i,j) stmts) = [header] ++ concatMap prettyPrintStmt stmts whe
 prettyPrintStmt :: Stmt a -> [String]
 prettyPrintStmt stmt = case stmt of
   SSkip _ -> [""]
+  SInclude _ path -> ["include " ++ show path ++ ";"]
   SDeclare _ decl -> prettyPrintDecl decl
   SBarrier _ xs -> ["barrier " ++ intercalate "," (map prettyPrintAP xs) ++ ";"]
   SBlock _ xs -> ["{"] ++ map ("  " ++) (concatMap prettyPrintStmt xs) ++ ["}"]
@@ -351,7 +363,8 @@ prettyPrintAnnotation a = case a of
 
 -- | Pretty prints a declaration
 prettyPrintDecl :: Decl a -> [String]
-prettyPrintDecl decl = case decl of 
+prettyPrintDecl decl = case decl of
+  DIO input var typ -> [(if input then "input " else "output ") ++ prettyPrintType typ ++ " " ++ var ++ ";"]
   DVar var typ val isConstant -> [c ++ t ++ " " ++ var ++ init ++ ";"] where
     c = if isConstant then "const " else ""
     t = prettyPrintType typ
@@ -401,10 +414,13 @@ prettyPrintExpr expr = case expr of
     SqrtOp     -> "sqrt(" ++ e ++ ")" 
     RealOp     -> "real(" ++ e ++ ")" 
     ImOp       -> "im(" ++ e ++ ")" 
+    LogicalNotOp -> "!" ++ e
     NegOp      -> "~" ++ e
     UMinusOp   -> "-" ++ e
     PopcountOp -> "popcount(" ++ e ++ ")"
   EBOp _ expr bop expr' -> case bop of
+    LogicalAndOp -> e ++ " && " ++ e'
+    LogicalOrOp -> e ++ " || " ++ e'
     AndOp    -> e ++ " & " ++ e'
     OrOp     -> e ++ " | " ++ e'
     XorOp    -> e ++ " ^ " ++ e'
@@ -422,6 +438,7 @@ prettyPrintExpr expr = case expr of
     MinusOp  -> e ++ " - " ++ e'
     TimesOp  -> e ++ " * " ++ e'
     DivOp    -> e ++ " / " ++ e'
+    ModFnOp -> "mod(" ++ e ++ "," ++ e' ++ ")"
     ModOp    -> e ++ " % " ++ e'
     PowOp    -> e ++ " ** " ++ e'
     ConcatOp -> e ++ " ++ " ++ e'
@@ -464,6 +481,7 @@ prettyPrintType typ = case typ of
   TCReg expr  -> "bit[" ++ prettyPrintExpr expr ++ "]"
   TQBit       -> "qubit"
   TQReg expr  -> "qubit[" ++ prettyPrintExpr expr ++ "]"
+  TBit        -> "bit"
   TBool       -> "bool"
   TUInt expr  -> "uint" ++ printSize expr
   TInt expr   -> "int" ++ printSize expr
@@ -549,7 +567,7 @@ translateProg node = case node of
 -- | Type translations
 translateType :: S.ParseNode -> Either ErrMsg (TypeExpr Location)
 translateType node = case node of
-  S.Node S.BitTypeSpec [S.NilNode] c -> return $ TBool
+  S.Node S.BitTypeSpec [S.NilNode] c -> return $ TBit
   S.Node S.BitTypeSpec [exprnode] c -> translateExpr exprnode >>= return . TCReg
 
   S.Node S.IntTypeSpec [S.NilNode] c -> return $ TInt Nothing
@@ -570,9 +588,13 @@ translateType node = case node of
 
   S.Node S.StretchTypeSpec _ c -> return $ TFloat Nothing
 
-  S.Node S.ComplexTypeSpec _ c -> return $ TCmplx Nothing
+  S.Node S.ComplexTypeSpec [S.NilNode] _ -> return $ TCmplx Nothing
+  S.Node S.ComplexTypeSpec [S.Node S.FloatTypeSpec [S.NilNode] _] _ -> return $ TCmplx Nothing
+  S.Node S.ComplexTypeSpec [S.Node S.FloatTypeSpec [width] _] _ ->
+    translateExpr width >>= return . TCmplx . Just
+  S.Node S.ComplexTypeSpec _ _ -> Left (Err "Only floating-point complex components are supported")
 
-  S.Node S.CregTypeSpec [S.NilNode] c -> return $ TBool
+  S.Node S.CregTypeSpec [S.NilNode] c -> return $ TBit
   S.Node S.CregTypeSpec [exprnode] c -> translateExpr exprnode >>= return . TCReg
 
   S.Node S.QregTypeSpec [S.NilNode] c -> return $ TQBit
@@ -662,9 +684,8 @@ translateExpr node = case node of
 
   S.Node S.CastExpr [exprnode] c -> translateExpr exprnode
 
-  S.Node S.DurationOfExpr [stmtnode] c -> do
-    stmt <- translateStmt stmtnode
-    return $ EStmt c stmt
+  -- Timing metadata is deliberately ignored by this semantic frontend.
+  S.Node S.DurationOfExpr [_] c -> return $ EFloat c 0
 
   S.Node S.CallExpr [idnode, exprnodes] c -> do
     id    <- translateIdent idnode
@@ -706,9 +727,9 @@ translateExpr node = case node of
 
   S.Node (S.BitstringLiteral xs _) [] c -> return $ EBits c xs
 
-  S.Node (S.TimingLiteral _ _) [] c -> return $ EInt c 0
+  S.Node (S.TimingLiteral _ _) [] c -> return $ EFloat c 0
 
-  S.Node (S.HardwareQubit i _) [] c -> return $ EVar c ("#" ++ show i)
+  S.Node (S.HardwareQubit i _) [] c -> return $ EVar c ("$" ++ show i)
 
   S.Node S.IndexedIdentifier [idnode, idxlist] c -> do
     id   <- translateIdent idnode
@@ -923,18 +944,18 @@ translateStmt node = case node of
     els <- translateStmt elsenode
     return $ SIf c cond thn els
 
-  S.Node (S.IncludeStmt path _) [] c -> return $ SSkip c
+  S.Node (S.IncludeStmt path _) [] c -> return $ SInclude c path
     --Left (Err $ "Error at " ++ (S.pp_source c) ++ ": include unsupported")
 
   S.Node S.InputIoDeclStmt [typenode, idnode] c -> do
     ty <- translateType typenode
     id <- translateIdent idnode
-    return $ SDeclare c (DVar id ty Nothing False)
+    return $ SDeclare c (DIO True id ty)
 
   S.Node S.OutputIoDeclStmt [typenode, idnode] c -> do
     ty <- translateType typenode
     id <- translateIdent idnode
-    return $ SDeclare c (DVar id ty Nothing False)
+    return $ SDeclare c (DIO False id ty)
 
   S.Node S.MeasureArrowAssignmentStmt [srcexpr, S.NilNode] c -> do
     src <- translateExpr srcexpr
@@ -948,7 +969,7 @@ translateStmt node = case node of
   S.Node S.CregOldStyleDeclStmt [idnode, exprnode] c -> do
     id <- translateIdent idnode
     case exprnode of
-      S.NilNode -> return $ SDeclare c (DVar id TBool Nothing False)
+      S.NilNode -> return $ SDeclare c (DVar id TBit Nothing False)
       node      -> do
         expr <- translateExpr node
         return $ SDeclare c (DVar id (TCReg expr) Nothing False)
@@ -989,7 +1010,7 @@ translateUOp :: S.Token -> Either ErrMsg UOp
 translateUOp token = case token of
   S.MinusToken                -> return UMinusOp
   S.TildeToken                -> return NegOp
-  S.ExclamationPointToken     -> return NegOp
+  S.ExclamationPointToken     -> return LogicalNotOp
   S.PopcountToken             -> return PopcountOp
 
 -- | Translation of binary operators
@@ -1003,9 +1024,9 @@ translateBOp token = case token of
   S.SlashToken                  -> return DivOp
   S.PercentToken                -> return ModOp
   S.PipeToken                   -> return OrOp
-  S.DoublePipeToken             -> return OrOp
+  S.DoublePipeToken             -> return LogicalOrOp
   S.AmpersandToken              -> return AndOp
-  S.DoubleAmpersandToken        -> return AndOp
+  S.DoubleAmpersandToken        -> return LogicalAndOp
   S.CaretToken                  -> return XorOp
   S.LessToken                   -> return LTOp
   S.LessEqualsToken             -> return LEqOp

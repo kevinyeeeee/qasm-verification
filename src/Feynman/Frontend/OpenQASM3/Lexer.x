@@ -20,7 +20,7 @@ import Feynman.Frontend.OpenQASM3.Syntax
 %wrapper "monad"
 
 $nonletter              = [\@\`\!\"\#\$\%\&\'\(\)\*\+\,\-\.\/\:\;\<\=\>\?\[\\\]\^\_\{\|\}\~ $white]
-$letter                 = $printable # $nonletter
+$letter                 = $printable # [$nonletter 0-9]
 -- fragment ValidUnicode: [\p{Lu}\p{Ll}\p{Lt}\p{Lm}\p{Lo}\p{Nl}]; // valid unicode chars
 $firstIdCharacter       = [$letter _] -- | $validUnicode
 $generalIdCharacter     = [$firstIdCharacter 0-9]
@@ -48,7 +48,7 @@ $star                   = [\*]
 
 
 @piLiteral              = "pi"
-@imaginaryLiteral       = @floatLiteral $inlineSpace* "im"
+@imaginaryLiteral       = (@floatLiteral | @decimalIntegerLiteral) $inlineSpace* "im"
 
 @timeUnit               = "dt" | "ns" | "us" | "µs" | "ms" | "s"
 

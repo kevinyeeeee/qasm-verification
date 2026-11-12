@@ -155,6 +155,7 @@ import Feynman.Frontend.OpenQASM3.Syntax
 %nonassoc ELSE
 
 -- %left CompoundAssignmentOperator -- assignmentExpression
+%nonassoc EMPTY_ANNOTATIONS
 %left PLUS_EQUALS MINUS_EQUALS ASTERISK_EQUALS SLASH_EQUALS
       AMPERSAND_EQUALS PIPE_EQUALS TILDE_EQUALS CARET_EQUALS
       DOUBLE_LESS_EQUALS DOUBLE_GREATER_EQUALS PERCENT_EQUALS
@@ -173,7 +174,7 @@ import Feynman.Frontend.OpenQASM3.Syntax
 -- %left BitshiftOperator        -- bitshiftExpression
 %left DOUBLE_LESS DOUBLE_GREATER
 
-%left PLUS MINUS              -- additiveExpression
+%left PLUS MINUS DOUBLE_PLUS  -- additiveExpression and register concatenation
 %left ASTERISK SLASH PERCENT  -- multiplicativeExpression
 %left TILDE EXCLAMATION_POINT UNARY_MINUS
 %right DOUBLE_ASTERISK        -- powerExpression
@@ -206,8 +207,14 @@ statement :: { ParseNode {- Statement -} }
     | PRAGMA
                                     { Node (Pragma "" (RemainingLineContentToken "")) [] (lsr $1) }
     -- All the actual statements of the language.
-    | many0(annotation) statementContent
+    | annotations statementContent
                                     { Node Statement ($2 : $1) (srList $ map context ($1 ++ [$2])) }
+
+-- At the boundary after a for-loop iterable, prefer continuing a call or
+-- arithmetic expression over an empty annotation prefix for the loop body.
+annotations :: { [ParseNode] }
+    : %prec EMPTY_ANNOTATIONS        { [] }
+    | many1(annotation)             { $1 }
 
 annotation :: { ParseNode {- Annotation -} }
     : AnnotationKeyword RemainingLineContent
@@ -245,10 +252,10 @@ statementContent :: { ParseNode {- StatementContent -} }
 
     -- | FOR scalarType Identifier IN expression statementOrScope
     --                                 { ForStmt $1 $2 $3 $5 $6 }
-    | FOR scalarType identifier IN lvalueExpression statement
-                                    { Node ForStmt [$2, $3, toExpression $5, $6] (lsr $1) }
-    | FOR scalarType identifier IN lvalueExpression scope
-                                    { Node ForStmt [$2, $3, toExpression $5, $6] (lsr $1) }
+    | FOR scalarType identifier IN expression statement
+                                    { Node ForStmt [$2, $3, $5, $6] (lsr $1) }
+    | FOR scalarType identifier IN expression scope
+                                    { Node ForStmt [$2, $3, $5, $6] (lsr $1) }
 
     | FOR scalarType identifier IN LBRACKET rangeExpression RBRACKET statementOrScope
                                     { Node ForStmt [$2, $3, $6, $8] (lsr $1) }
@@ -446,6 +453,8 @@ expression :: { ParseNode {- Expression -} }
                                     { mkBinaryOperatorExpr $1 $2 $3 }
     | expression DOUBLE_GREATER expression
                                     { mkBinaryOperatorExpr $1 $2 $3 }
+    | expression DOUBLE_PLUS expression
+                                    { mkBinaryOperatorExpr $1 $2 $3 }
     | expression PLUS expression
                                     { mkBinaryOperatorExpr $1 $2 $3 }
     | expression MINUS expression
@@ -474,6 +483,8 @@ expression :: { ParseNode {- Expression -} }
                                     { Node DurationOfExpr [$3] (lsr $1) }
     | expression LPAREN list0(expression) RPAREN
                                     { Node CallExpr [$1, mkList $3 (lsr $2)] (context $1) }
+    | POW LPAREN expression COMMA expression RPAREN
+                                    { Node CallExpr [mkIdentifier $1, mkList [$3,$5] (lsr $2)] (lsr $1) }
     | BinaryIntegerLiteral          { let tok = lexemeToken $1
                                        in Node (IntegerLiteral (tokenIntegerVal tok) tok) [] (lsr $1) }
     | OctalIntegerLiteral           { let tok = lexemeToken $1
@@ -501,8 +512,7 @@ expression :: { ParseNode {- Expression -} }
 -- Special-case expressions that are only valid in certain contexts.  These are
 -- not in the expression tree, but can contain elements that are within it.
 aliasExpression :: { [ParseNode] {- AliasExpression -} }
-    : listSep1(DOUBLE_PLUS, expression)
-                                    { $1 }
+    : expression                    { [$1] }
 
 declarationExpression :: { ParseNode {- DeclarationExpressionNode -} }
     : EQUALS arrayLiteral           { $2 }

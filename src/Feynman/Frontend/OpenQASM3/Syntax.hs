@@ -526,32 +526,34 @@ tokenIdentifierName (AnnotationKeywordToken ('@' : str)) = str
 tokenIdentifierName (AnnotationKeywordToken str) = str
 
 tokenIntegerVal :: Token -> Integer
-tokenIntegerVal tok =
-  case tok of
-    BinaryIntegerLiteralToken str -> error "Unimplemented" -- readLiteral readBin $ stripPrefix 'b' str
-    OctalIntegerLiteralToken str -> readLiteral readOct $ stripPrefix 'o' str
-    DecimalIntegerLiteralToken str -> readLiteral readDec str
-    HexIntegerLiteralToken str -> readLiteral readHex $ stripPrefix 'x' str
-  where
-    stripPrefix lc (x : y : remain) | x == '0' && toLower y == lc = remain
-    readLiteral f str = case f str of [(val, "")] -> val
+tokenIntegerVal tok = case tok of
+  BinaryIntegerLiteralToken str -> digits 2 (drop 2 str)
+  OctalIntegerLiteralToken str -> digits 8 (drop 2 str)
+  DecimalIntegerLiteralToken str -> digits 10 str
+  HexIntegerLiteralToken str -> digits 16 (drop 2 str)
+  _ -> 0
+  where digits base = foldl (\n c -> n*base + toInteger (digitToInt c)) 0 . filter (/= '_')
 
 tokenFloatVal :: Token -> Double
-tokenFloatVal (FloatLiteralToken str) = case readFloat str of [(val, "")] -> val
-tokenFloatVal (PiLiteralToken str) = case readFloat str of [(val, "pi")] -> val
-tokenFloatVal (ImaginaryLiteralToken str) = case readFloat str of [(val, "im")] -> val
+tokenFloatVal tok = case tok of
+  FloatLiteralToken str -> number str
+  PiLiteralToken _ -> pi
+  ImaginaryLiteralToken str -> number (takeWhile (/= 'i') str)
+  _ -> 0
+  where
+    number raw = let str = filter (\c -> c /= '_' && not (isSpace c)) raw
+                     normalized = if take 1 str == "." then '0':str else str
+                 in case readFloat normalized of
+                   [(val, "")] -> val
+                   _ -> 0
 
 tokenBooleanVal :: Token -> Bool
 tokenBooleanVal (BooleanLiteralToken str) = str == "true"
+tokenBooleanVal _ = False
 
 tokenBitstringVal :: Token -> [Bool]
-tokenBitstringVal (BitstringLiteralToken str) = (readLiteral . stripQuotes) str
-  where
-    stripQuotes = removeFirstQ . reverse . removeFirstQ . reverse
-    removeFirstQ ('"' : remain) = remain
-    readLiteral "" = []
-    readLiteral ('0' : remain) = False : readLiteral remain
-    readLiteral ('1' : remain) = True : readLiteral remain
+tokenBitstringVal (BitstringLiteralToken str) = map (== '1') (filter (`elem` "01") str)
+tokenBitstringVal _ = []
 
 tokenTimingVal :: Token -> Timing
 tokenTimingVal (TimingLiteralToken str) = undefined
