@@ -354,61 +354,73 @@ unifyWidth Nothing  _        = Nothing
 unifyWidth _        Nothing  = Nothing
 unifyWidth (Just i) (Just j) = Just (max i j)
 
--- | Unary operator type lookup
-tcUOp :: UOp -> Type -> Maybe Type
+-- | Unary operator type lookup.
+--   Returns both the argument type and result type
+tcUOp :: UOp -> Type -> Maybe (Type, Type)
 tcUOp uop typ = case uop of
-  SinOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing)
-  SinOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  CosOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing)
-  CosOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  TanOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing)
-  TanOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  ArcsinOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  ArccosOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  ArctanOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  CeilOp     | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  FloorOp    | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  ExpOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  ExpOp      | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing)
-  ExpOp      | castable typ (TBool)          -> Just (TFloat Nothing)
-  LnOp       | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  SqrtOp     | castable typ (TFloat Nothing) -> Just (TFloat Nothing)
-  SqrtOp     | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing)
-  RealOp     | castable typ (TCmplx Nothing) -> Just (TFloat Nothing)
-  ImOp       | castable typ (TCmplx Nothing) -> Just (TFloat Nothing)
-  NegOp      | isBitvec typ                 -> Just typ
-  UMinusOp   | isNumeric typ                -> Just typ
-  PopcountOp | castable typ (TUInt Nothing) -> Just (TUInt Nothing)
-  _                                             -> Nothing
+  SinOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing, TAngle Nothing)
+  SinOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  CosOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing, TAngle Nothing)
+  CosOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  TanOp      | castable typ (TAngle Nothing) -> Just (TAngle Nothing, TAngle Nothing)
+  TanOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  ArcsinOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  ArccosOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  ArctanOp   | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  CeilOp     | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  FloorOp    | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  ExpOp      | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  ExpOp      | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TCmplx Nothing)
+  LnOp       | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  SqrtOp     | castable typ (TFloat Nothing) -> Just (TFloat Nothing, TFloat Nothing)
+  SqrtOp     | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TCmplx Nothing)
+  RealOp     | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TFloat Nothing)
+  ImOp       | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TFloat Nothing)
+  NegOp      | isBitvec typ                  -> Just (typ, typ)
+  UMinusOp   | isNumeric typ                 -> Just (typ, typ)
+  PopcountOp | isBitvec typ                  -> Just (typ, TUInt Nothing)
+  _                                          -> Nothing
 
 -- | Binary operator type lookup
-tcBOp :: Type -> BinOp -> Type -> Maybe Type
+--   Returns both the argument types and result type
+tcBOp :: Type -> BinOp -> Type -> Maybe (Type, Type, Type)
 tcBOp typ bop typ' = case bop of
-  AndOp    | isBitvec typ && isBitvec typ' -> typ''
-  OrOp     | isBitvec typ && isBitvec typ' -> typ''
-  XorOp    | isBitvec typ && isBitvec typ' -> typ''
-  LShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just typ
-  RShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just typ
-  LRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just typ
-  RRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just typ
-  EqOp     | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  NEqOp    | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  LTOp     | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  LEqOp    | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  GTOp     | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  GEqOp    | isJust typ'' && isComparable (fromJust typ'') -> Just TBool
-  PlusOp   | isNumeric typ && isNumeric typ' -> typ''
-  PlusOp   | isQuantum typ && isQuantum typ' -> typ''
-  MinusOp  | isNumeric typ && isNumeric typ' -> typ''
-  TimesOp  | isNumeric typ && isQuantum typ' -> Just typ'
-  TimesOp  | isNumeric typ && isNumeric typ' -> typ''
-  TimesOp  | isBitvec typ && isBitvec typ'   -> typ''
-  DivOp    | isNumeric typ && isNumeric typ' -> typ''
-  ModOp    | isNumeric typ && isNumeric typ' -> Just typ
-  PowOp    | isNumeric typ && isNumeric typ' -> typ''
-  ConcatOp | isIndexable typ && isIndexable typ' -> typ''
+  AndOp    | isBitvec typ && isBitvec typ' -> retrn
+  OrOp     | isBitvec typ && isBitvec typ' -> retrn
+  XorOp    | isBitvec typ && isBitvec typ' -> retrn
+  LShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  RShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  LRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  RRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  EqOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  NEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LTOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GTOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  PlusOp   | isNumeric typ && isNumeric typ' -> retrn
+  MinusOp  | isNumeric typ && isNumeric typ' -> retrn
+  TimesOp  | isNumeric typ && isNumeric typ' -> retrn
+  DivOp    | isNumeric typ && isNumeric typ' -> retrn
+  ModOp    | isNumeric typ && isNumeric typ' -> retrn
+  ModFnOp  | isNumeric typ && isNumeric typ' -> retrn
+  PowOp    | isNumeric typ && isNumeric typ' -> retrn
+  ConcatOp | isIndexable typ && isIndexable typ' -> retrn
   _ -> Nothing
   where typ'' = unify typ typ'
+        retrn = (\x -> (x,x,x)) <$> typ''
+        retrb = (\x -> (x,x,TBool)) <$> typ''
+
+-- | Inserts an explicit cast if necessary
+coerce :: Expr ElaboratedType -> Type -> TC (Expr ElaboratedType)
+coerce expr target
+  | typeof expr == target = return expr
+  | castable (typeof expr) target =
+    let annot = (getAnnotation expr) { ty = target } in
+      return $ ECast annot (asTypeExpr' target) expr
+  | otherwise = do
+      logMsg $ "Cannot convert " ++ show (typeof expr) ++ " to " ++ show target
+      return expr
 
 {- Semantic analysis & type checking -}
 
@@ -697,7 +709,10 @@ tcExpr expr0 = case expr0 of
       Nothing -> do
         logMsg $ "Type error at (" ++ show loc ++ ") in " ++ prettyPrintExpr expr0
         return $ EUOp annot uop expr
-      Just rTyp -> return $ EUOp (annot { ty = rTyp }) uop expr
+      Just (aTyp, rTyp) -> do
+        expr' <- coerce expr aTyp
+        let annot = EType rTyp (isConstant $ getAnnotation expr) Nothing
+        return $ EUOp annot uop expr'
 
   EBOp loc expr bop expr' -> do
     expr <- tcExpr expr
@@ -708,9 +723,12 @@ tcExpr expr0 = case expr0 of
         logMsg $ show expr' ++ ": " ++ show (typeof expr')
         logMsg $ "Type error at (" ++ show loc ++ ") in " ++ prettyPrintExpr expr0
         return $ EBOp (getAnnotation expr) expr bop expr'
-      Just rTyp ->
-        let isConstTy = isConstant . getAnnotation in
-          return $ EBOp (EType rTyp (isConstTy expr && isConstTy expr') Nothing) expr bop expr'
+      Just (lTyp, rTyp, resTyp) -> do
+        lexpr <- coerce expr lTyp
+        rexpr <- coerce expr' rTyp
+        let isConstTy = isConstant . getAnnotation
+        let annot = EType resTyp (isConstTy expr && isConstTy expr') Nothing
+        return $ EBOp annot lexpr bop rexpr
 
   EStmt loc stmt -> do
     stmt <- tcStmt stmt
