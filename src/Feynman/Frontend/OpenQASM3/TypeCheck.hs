@@ -248,8 +248,13 @@ dereference typ = case typ of
 -- | Casting rules for openQASM 3 types
 castable :: Type -> Type -> Bool
 castable from to = case from of
+  TBit -> case to of
+    TBit    -> True
+    TBool   -> True
+    _       -> False
   TBool -> case to of
     TBool    -> True
+    TBit     -> True
     TInt _   -> True
     TUInt _  -> True
     TFloat _ -> True
@@ -677,11 +682,11 @@ tcExpr expr0 = case expr0 of
           _ -> Nothing)
     expr <- tcExpr expr
     case typeof expr of
-      TQBit   -> return $ EMeasure (pureType TBool) expr
+      TQBit   -> return $ EMeasure (pureType TBit) expr
       TQReg i -> return $ EMeasure (pureType $ TCReg i) expr
       _       -> do
         logMsg $ "Type error at (" ++ show loc ++ "): measure of non-qubit or qreg argument"
-        return $ EMeasure (pureType TBool) expr
+        return $ EMeasure (pureType TBit) expr
 
   EInt loc i   -> return $ EInt (constInt (TInt Nothing) i) i
   EBits loc xs -> return $ EBits (constType (TCReg $ toInteger $ length xs)) xs

@@ -23,7 +23,7 @@ import Data.Map.Merge.Strict
   
 import Data.Functor.Identity (Identity)
 
-import Data.Complex
+import Data.Complex hiding (conjugate)
 import Data.Maybe (fromJust)
 import Data.Bits
 import Data.List
@@ -283,9 +283,11 @@ decompress env (ps, trim, refs) = env { inactive = inactive',
         rule _ o (s,l) = updateSymbolic o (take l $ drop s $ outVals ps)
 
 -- | Simplifies a symbolic environment
-simplifyEnv :: SimEnv -> SimEnv
-simplifyEnv env = decompress env (grind ps, trim, ref) where
-  (ps, trim, ref) = compress env
+simplifyEnv :: Simulator ()
+simplifyEnv = do
+  env <- get
+  let (ps, trim, ref) = compress env
+  put $ decompress env (grind ps, trim, ref)
 
 {-----------------------------
  Data utilities
@@ -323,13 +325,20 @@ resolveInt val = case val of
   VBool sb -> if (castS $ concretize sb) then 1 else 0
   _        -> error "Unexpected non-integral expression"
 
-{- Deprecated
+-- | Gets the root of an lvalue
+getRoot :: LValue -> ID
+getRoot (LID id)      = id
+getRoot (LSlice id _) = id
+
 -- | Resolves an l-value to a location
-resolveLoc :: LValue -> Integer
-resolveLoc lval = case lval of
-  LLoc i -> fromIntegral i
-  _      -> error "Unexpected lvalue expression"
--}
+resolveLoc :: LValue -> Simulator Int
+resolveLoc lval = do
+  binding <- searchBinding (getRoot lval)
+  case (binding, lval) of
+    (VLoc i, LID _) -> return i
+    (VLocList xs, LSlice _ [i]) -> return $ xs!!(fromInteger i)
+    _                           ->
+      error $ "Could not resolve access path to a qubit identifier"
 
 -- | Promotes a bit to an int
 intOfBit :: Bool -> Integer
@@ -515,6 +524,15 @@ stdlib = Map.fromList $
           VFloat d -> fromDyadic . discretize . Continuous $ d
           _ -> error "Invalid angle"
 
+-- | Transforms a pure-state operator to a dual-rail one
+toDualRail :: Pathsum DMod2 -> Pathsum DMod2
+toDualRail ps
+  | inDeg ps /= outDeg ps = error "Can't channelize non-square operator"
+  | otherwise = primePS .> dualPS where
+      n = outDeg ps
+      primePS = embed ps n (\i -> 2*i) (\i -> 2*i)
+      dualPS  = embed (conjugate ps) n (\i -> 2*i+1) (\i -> 2*i+1)
+
 -- | Resets a qubit
 resetQ :: Integral a => SBool Var -> a -> Simulator ()
 resetQ p i = modify $ \env -> env { qheap = reset (qheap env) } where
@@ -524,20 +542,19 @@ resetQ p i = modify $ \env -> env { qheap = reset (qheap env) } where
 measureQ :: Integral a => SBool Var -> a -> Simulator (SBool Var)
 measureQ p i = do
   modify $ \env -> env { qheap = measure (qheap env) }
+  simplifyEnv
   gets $ \env -> (outVals $ qheap env)!!(prime i)
   where measure = applyPControlled measureGate p [prime i, dual i]
 
-{-
--- | Applies a path sum (e.g. a summary) to a list of parameters
-applyBlock :: SBool Var -> [Integer] -> Pathsum DMod2 -> Simulator ()
-applyBlock p offsets ps = modify $ \env -> env { qheap = f (qheap env) } where
-  f = applyPControlled ps p (map fromIntegral offsets)
--}
+-- | Applies an operator to a list of prime qubits
+applyBlock :: Integral a => SBool Var -> [a] -> Pathsum DMod2 -> Simulator ()
+applyBlock p is ps = modify $ \env -> env { qheap = f (qheap env) } where
+  f = applyPControlled ps p (concatMap (\i -> [prime i, dual i]) is)
 
 -- | Generates a path sum for a basic gate
-generateGate :: ID -> [Value] -> Simulator (Pathsum DMod2)
-generateGate id cargs = case Map.lookup id stdlib of
-  Just ps -> return $ ps cargs
+generateGateSummary :: ID -> [Value] -> Simulator (Pathsum DMod2)
+generateGateSummary id cargs = case Map.lookup id stdlib of
+  Just ps -> return . toDualRail $ ps cargs
   Nothing -> do
     binding <- searchBinding id
     case binding of
@@ -939,13 +956,13 @@ simStmt p stmt = case stmt of
     assignL binding ap' expr'
     return Nothing
     
-  SGateCall _ mods gid cs qs -> error "unimplemented" {-do
+  SGateCall _ mods gid cs qs -> do
     cs'  <- mapM (evalExpr p) cs
-    qs'  <- mapM (liftM resolveLoc . evalAP p) qs
+    qs'  <- mapM (evalAP p >=> resolveLoc) qs
     mod' <- evalModifiers mods
-    gate <- generateGate gid cs'
+    gate <- generateGateSummary gid cs'
     applyBlock p qs' (mod' gate)
-    return Nothing -}
+    return Nothing
       
   SAnnotated _ annots stmt   -> simStmt p stmt
 
