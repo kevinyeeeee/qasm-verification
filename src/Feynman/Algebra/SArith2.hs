@@ -46,6 +46,7 @@ type SInt  v = SBits Signed v
 instance SignBit (SBits sign v) v => Num (SBits sign v) where
   (+) = sPlus
   (*) = sMult
+  (-) = sMinus
   negate = sNeg
   abs = sAbs
   signum = SBits . (:[]) . getSign
@@ -259,7 +260,8 @@ sAbs s = ite (getSign s) (sNeg s) s
 
 -- | Subtraction mod 2^n
 sMinus :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v
-sMinus s t = sPlus s (sNeg t)
+sMinus s t = sPlus s' (sNeg t') where
+  (s',t') = unifyWidth s t
 
 -- | Multiplication mod 2^n
 sMult :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v

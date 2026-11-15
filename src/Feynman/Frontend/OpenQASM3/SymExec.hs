@@ -98,6 +98,10 @@ pattern Symbolic c <- Right c where
 promoteRepr :: SymbolicRepr c t => Either c t -> Either c t
 promoteRepr = either (Symbolic . symbolicRepr) (Symbolic)
 
+-- | Retrieves the symbolic representation of a value
+toSymbolic :: SymbolicRepr c t => Either c t -> t
+toSymbolic = either (symbolicRepr) (id)
+
 -- | Unifies the representation of two symbolic types
 unifyRepr :: SymbolicRepr c t => Either c t -> Either c t -> Either (c,c) (t,t)
 unifyRepr a b  = case (a,b) of
@@ -133,6 +137,7 @@ castS (Just a) = a
 instance SignBit (SBits a v) v => Num (Either Integer (SBits a v)) where
   (+)         = applyBinary (+) (+)
   (*)         = applyBinary (*) (*)
+  (-)         = applyBinary (-) (-)
   negate      = applyUnary negate negate
   abs         = applyUnary abs abs
   signum      = applyUnary signum signum
@@ -170,7 +175,9 @@ data Value =
   deriving (Show)
 
 -- | LValues for assignment
-data LValue = LID ID | LSlice ID [Integer] deriving (Show)
+data LValue =
+    LID ID
+  | LSlice ID [Integer] deriving (Show)
 
 -- | Checks whether a given value is symbolic
 isSymbolic :: Value -> Maybe [SBool Var]
@@ -179,6 +186,12 @@ isSymbolic v = case v of
   VUInt (Right sui) -> return (unWrap sui)
   VBool (Right sb)  -> return [sb]
   _                 -> Nothing
+
+-- | Checks whether a given value is symbolic
+isConcrete :: Value -> Bool
+isConcrete v = case isSymbolic v of
+  Nothing -> True
+  _       -> False
 
 -- | Checks whether a given value is symbolic
 updateSymbolic :: Value -> [SBool Var] -> Value
@@ -272,7 +285,7 @@ decompress :: SimEnv -> (Pathsum DMod2, Int, [[Map ID (Int, Int)]]) -> SimEnv
 decompress env (ps, trim, refs) = env { inactive = inactive',
                                         active   = active',
                                         qheap    = ps' }
-  where ps'       = ps { outDeg = outDeg ps - trim,
+  where ps'       = ps { outDeg = trim,
                          outVals = take trim $ outVals ps }
         active'   = updateFr (active env, head refs)
         inactive' = map updateFr $ zip (inactive env) (tail refs)
@@ -447,23 +460,52 @@ updateEnv id val = modify $ \env -> env { active = go (active env) } where
     Nothing -> x : go xs
 
 -- | Assigns a value to an access path
-assignL :: Value -> LValue -> Value -> Simulator ()
-assignL old (LID id) val = updateEnv id val
-assignL old (LSlice id lst) (VUInt v) = updateEnv id val' where
-  val' = case old of
-    VUInt o -> case unifyRepr o v of
-      Concrete (i, j)             -> VUInt $ Concrete $ setCBits i j
-      Symbolic (SBits i, SBits j) -> VUInt $ Symbolic $ convertSign $ setSBits i j
-    VInt o  -> case unifyRepr2 o v of
-      Concrete (i, j)             -> VInt $ Concrete $ setCBits i j
-      Symbolic (SBits i, SBits j) -> VInt $ Symbolic $ convertSign $ setSBits i j
-  setCBits i j = foldl' go i $ zip (map fromInteger lst) [0..] where
-    go i (iidx, jidx) =
-      if testBit j jidx then setBit i iidx else clearBit i iidx
-  setSBits i j = SBits $ foldl' go i $ zip (map fromInteger lst) [0..] where
-    go i (iidx, jidx) =
-      let (xs,xs') = splitAt iidx i in
-        xs ++ [j!!jidx] ++ tail xs'
+assignL :: SBool Var -> Value -> LValue -> Value -> Simulator ()
+assignL p old lval val
+  | p == 0 = return ()
+  | p == 1 && isConcrete old && isConcrete val = case lval of
+      LID id        -> updateEnv id val
+      LSlice id lst ->
+        let oldInt  = case old of
+              VUInt (Concrete i) -> i
+              VInt  (Concrete i) -> i
+            chnInt = case val of
+              VUInt (Concrete j) -> j
+              VBool (Concrete b) -> if b then 1 else 0
+            newInt = setBits oldInt lst chnInt
+            val'   = case old of
+              VUInt _ -> VUInt $ Concrete $ newInt
+              VInt _  -> VInt $ Concrete $ newInt
+        in
+          updateEnv id val'
+  | otherwise =
+    let oldBits = symbolicBits old
+        chnBits = symbolicBits val
+        (id,sl) = case lval of
+          LID id        -> (id, take (length oldBits) [0..])
+          LSlice id lst -> (id, lst)
+        newBits = updateBits oldBits sl chnBits
+        val'    = case old of
+          VUInt _ -> VUInt $ Symbolic $ SBits newBits
+          VInt _  -> VInt $ Symbolic $ SBits newBits
+    in
+      updateEnv id val'
+  where setBits i lst j =
+          let go i (iidx, jidx) =
+                if testBit j jidx then setBit i iidx else clearBit i iidx
+          in
+            foldl' go i $ zip (map fromInteger lst) [0..]
+        symbolicBits val = case val of
+          VUInt v -> unWrap $ toSymbolic v
+          VInt v  -> unWrap $ toSymbolic v
+        updateBits i lst j =
+          let go i (iidx, jidx) =
+                let (xs,xs') = splitAt iidx i
+                    (a,b)    = (head xs',j!!jidx)
+                in
+                  xs ++ [p*b + (1 + p)*a] ++ tail xs'
+          in
+            foldl' go i $ zip (map fromInteger lst) [0..] where
 
 {-----------------------------
  Path sum utilities
@@ -583,15 +625,15 @@ castValue ty val = case ty of
     VFloat f -> return . VBool . Concrete $ f /= 0.0
       
   TInt m -> case val of
-    VBool b     -> return . VInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[])) b
-    VInt i      -> return . VInt $ applyUnary (id) (setWidthM m) i
-    VUInt i     -> return . VInt $ applyUnary (id) (setWidthM m . promoteUnsigned) i
+    VBool b     -> return . VInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[0])) b
+    VInt i      -> return . VInt $ applyUnary (truncateM m) (setWidthM m) i
+    VUInt i     -> return . VInt $ applyUnary (truncateM m) (setWidthM m . promoteUnsigned) i
     VFloat f    -> return . VInt . Concrete . truncate $ f
 
   TUInt m -> case val of
     VBool b     -> return . VUInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[])) b
-    VInt i      -> return . VUInt $ applyUnary (unsign) (setWidthM m . convertSign) i
-    VUInt i     -> return . VUInt $ applyUnary (id) (setWidthM m) i
+    VInt i      -> return . VUInt $ applyUnary (truncateM m . unsign) (setWidthM m . convertSign) i
+    VUInt i     -> return . VUInt $ applyUnary (truncateM m) (setWidthM m) i
     VFloat f    -> return . VUInt . Concrete . truncate $ f
 
   TFloat _ -> case val of
@@ -613,6 +655,8 @@ castValue ty val = case ty of
   where unsign i = case i < 0 of
           True  -> error "Casting negative value to unsigned integer"
           False -> i
+        truncateM Nothing  ci = ci
+        truncateM (Just m) ci = ci .&. ((1 `shiftL` (fromIntegral m)) - 1)
         setWidthM Nothing  si = si
         setWidthM (Just m) si = setWidth si (fromIntegral m)
 {-----------------------------
@@ -794,7 +838,7 @@ evalBop v1 op v2 = case (op, v1, v2) of
   -- Differs from the specs (defined by uint, int arguments)
   (LShiftOp, VUInt i1, VUInt i2) -> let shiftL' a = shift a . fromIntegral  in
     return . VUInt $ applyBinary (shiftL') (sLShift) i1 i2
-  (RShiftOp, VUInt i1, VUInt i2) -> let shiftR' a = shift a . fromIntegral  in
+  (RShiftOp, VUInt i1, VUInt i2) -> let shiftR' a = shift a . fromIntegral . negate  in
     return . VUInt $ applyBinary (shiftR') (sRShift) i1 i2
 
   -- Differs from the specs (defined by uint, int arguments)
@@ -917,7 +961,7 @@ simStmt p stmt = case stmt of
   SIf _ cond stmtT stmtE     -> do
     q <- evalExpr p cond
     case q of
-      VBool (Concrete b)    -> if b then simStmt p stmtT else simStmt p stmtE
+      VBool (Concrete b) -> if b then simStmt p stmtT else simStmt p stmtE
       VBool (Symbolic b) -> do
         simStmt (p*b) stmtT
         simStmt (p*(1+b)) stmtE
@@ -952,8 +996,8 @@ simStmt p stmt = case stmt of
           LID v      -> v
           LSlice v _ -> v
     binding <- searchBinding root
-    expr' <- evalExpr p expr
-    assignL binding ap' expr'
+    expr'   <- evalExpr p expr
+    assignL p binding ap' expr'
     return Nothing
     
   SGateCall _ mods gid cs qs -> do
