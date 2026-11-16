@@ -456,6 +456,10 @@ rzgate :: (Eq g, Abelian g, Dyadic g) => g -> Pathsum g
 rzgate theta = Pathsum 0 1 1 0 p [ofVar (IVar 0)]
   where p = distribute theta (ofVar (IVar 0))
 
+-- | e^{i\theta Z}
+zexpgate :: (Eq g, Abelian g, Dyadic g) => g -> Pathsum g
+zexpgate theta = rzgate theta <> gPhase (-half*theta)
+
 -- | H gate
 hgate :: (Eq g, Abelian g, Dyadic g) => Pathsum g
 hgate = Pathsum 1 1 1 1 p [ofVar (PVar 0)]

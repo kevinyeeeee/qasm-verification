@@ -163,7 +163,7 @@ data Value =
   | VLoc Int
   | VLocList [Int]
   | VInt SimInteger
-  | VUInt SimUInteger  -- Also used to store bit registers
+  | VUInt SimUInteger  -- Also used to store bit registers and angles
   | VBool SimBool
   | VList [Value]
   | VFloat Double
@@ -223,7 +223,8 @@ data SimEnv = SimEnv {
   inactive :: [Frame],      -- | Inactive stack frames
   active   :: Frame,        -- | Active stack frame
   qheap    :: Pathsum DMod2,
-  fresher  :: Map ID Int    -- | Per-variable freshness
+  fresher  :: Map ID Int,   -- | Per-variable freshness
+  decScope :: Bool
 } deriving (Show)
 
 -- Testing testing
@@ -309,20 +310,20 @@ simplifyEnv = do
 -- | Indexes a value
 indexVal :: Value -> Value -> Value
 indexVal val idx = case (val, resolve idx) of
-    (VLocList xs, Concrete j)  -> VLoc $ xs!!j
-    (VLocList xs, Symbolic js) -> VLocList $ [xs!!j | j <- js]
+    (VLocList xs, Concrete j)  -> VLoc $ xs!!(fromInteger j)
+    (VLocList xs, Symbolic js) -> VLocList $ [xs!!(fromInteger j) | j <- js]
     (VInt si, Concrete j)      -> case si of
-      Concrete i -> VUInt . Concrete $ if testBit i j then 1 else 0
-      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i j]
+      Concrete i -> VBool . Concrete $ testBit i (fromInteger j)
+      Symbolic i -> VBool . Symbolic $ testBitS i (fromInteger j)
     (VInt si, Symbolic js)     -> case si of
-      Concrete i -> VUInt . Concrete $ fromBits [if testBit i j then 1 else 0 | j <- js]
-      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i j | j <- js]
+      Concrete i -> VUInt . Concrete $ fromBits [if testBit i (fromInteger j) then 1 else 0 | j <- js]
+      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i (fromInteger j) | j <- js]
     (VUInt si, Concrete j)     -> case si of
-      Concrete i -> VUInt . Concrete $ if testBit i j then 1 else 0
-      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i j]
+      Concrete i -> VBool . Concrete $ testBit i (fromInteger j)
+      Symbolic i -> VBool . Symbolic $ testBitS i (fromInteger j)
     (VUInt si, Symbolic js)    -> case si of
-      Concrete i -> VUInt . Concrete $ fromBits [if testBit i j then 1 else 0 | j <- js]
-      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i j | j <- js]
+      Concrete i -> VUInt . Concrete $ fromBits [if testBit i (fromInteger j) then 1 else 0 | j <- js]
+      Symbolic i -> VUInt . Symbolic . SBits $ [testBitS i (fromInteger j) | j <- js]
     _                       -> error "non indexable expression"
   where resolve idx = case idx of
           VList ids -> Symbolic $ map resolveInt ids
@@ -331,7 +332,7 @@ indexVal val idx = case (val, resolve idx) of
         foo (i,b)   = b `shiftL` i
 
 -- | Resolves a value to a (non-symbolic) integer
-resolveInt :: Value -> Int
+resolveInt :: Value -> Integer
 resolveInt val = case val of
   VInt si  -> fromIntegral $ castS $ concretize si
   VUInt si -> fromIntegral $ castS $ concretize si
@@ -363,7 +364,7 @@ intOfBit b = if b then 1 else 0
 
 -- | Initial environment
 initEnv :: SimEnv
-initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty
+initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty False
 
 -- | Opens a new local scope
 openScope :: Simulator ()
@@ -376,29 +377,31 @@ closeScope = modify $ \env -> env { active = tail $ active env }
 -- | Opens a new procedure scope
 openProcScope :: Simulator ()
 openProcScope = modify $ \env -> env { active = [Map.empty],
-                                       inactive = active env : inactive env }
+                                       inactive = active env : inactive env,
+                                       decScope = True }
 
 -- | Restores the local scope after a procedure
 closeProcScope :: Simulator ()
 closeProcScope = modify $ \env -> env { active   = head (inactive env),
-                                        inactive = tail (inactive env) }
+                                        inactive = tail (inactive env),
+                                        decScope = False }
 
 -- | Finds a binding in the environment
 searchBinding :: ID -> Simulator Value
 searchBinding id = do
-  res <- gets $ \env -> msum . map (Map.lookup id) $ (globals env : active env)
+  res <- gets $ \env -> msum . map (Map.lookup id) $ (active env ++ [globals env])
   case res of
     Nothing -> error $ "Fatal: no binding found for " ++ show id
     Just v  -> return v
 
 -- | Adds a binding to the environment
 declare :: Bool -> ID -> Value -> Simulator ()
-declare isGlobal id val = case isGlobal of
-  True ->  modify $ \env -> env { globals = Map.insert id val (globals env) }
-  False -> do
-    env <- get
-    let (b:bs) = active env
-    put $ env { active = (Map.insert id val b) : bs }
+declare isGlobal id val = do
+  env <- get
+  let (b:bs) = active env
+  case isGlobal && not (decScope env) of
+    True  -> put $ env { globals = Map.insert id val (globals env) }
+    False -> put $ env { active = (Map.insert id val b) : bs }
 
 -- | Binds parameters of a function
 declareParams :: [(ID, Type)] -> [Value] -> Simulator ()
@@ -488,6 +491,7 @@ assignL p old lval val
         val'    = case old of
           VUInt _ -> VUInt $ Symbolic $ SBits newBits
           VInt _  -> VInt $ Symbolic $ SBits newBits
+          VBool _ -> VBool $ Symbolic $ head newBits
     in
       updateEnv id val'
   where setBits i lst j =
@@ -498,6 +502,7 @@ assignL p old lval val
         symbolicBits val = case val of
           VUInt v -> unWrap $ toSymbolic v
           VInt v  -> unWrap $ toSymbolic v
+          VBool v -> [toSymbolic v]
         updateBits i lst j =
           let go i (iidx, jidx) =
                 let (xs,xs') = splitAt iidx i
@@ -541,7 +546,7 @@ stdlib = Map.fromList $
    ("z", \_ -> zgate),
    ("h", \_ -> hgate),
    ("cx", \_ -> cxgate),
-   ("cy", \_ -> (identity 1 <> sgate .> cxgate .> identity 1 <> sdggate)),
+   ("cy", \_ -> (identity 1 <> sdggate .> cxgate .> identity 1 <> sgate)),
    ("cz", \_ -> czgate),
    ("ch", \_ -> chgate),
    ("id", \_ -> identity 1),
@@ -552,10 +557,10 @@ stdlib = Map.fromList $
    ("ccx", \_ -> ccxgate),
    ("swap", \_ -> swapgate),
    ("gphase", \[o] -> gPhase (evalAngle o)),
-   ("rz", \[o] -> rzgate (evalAngle o)),
-   ("rx", \[o] -> hgate .> rzgate (evalAngle o) .> hgate),
-   ("ry", \[o] -> sgate .> hgate .> rzgate (evalAngle o) .> hgate .> sdggate),
-   ("crz", \[o] -> controlled $ rzgate (evalAngle o)),
+   ("rz", \[o] -> zexpgate (evalAngle o)),
+   ("rx", \[o] -> hgate .> zexpgate (evalAngle o) .> hgate),
+   ("ry", \[o] -> sdggate .> hgate .> zexpgate (evalAngle o) .> hgate .> sgate),
+   ("crz", \[o] -> controlled $ zexpgate (evalAngle o)),
    ("u3", \_ -> error "u3 gate not supported"),
    ("u2", \_ -> error "u2 gate not supported"),
    ("u1", \_ -> error "u1 gate not supported"),
@@ -596,7 +601,7 @@ applyBlock p is ps = modify $ \env -> env { qheap = f (qheap env) } where
 -- | Generates a path sum for a basic gate
 generateGateSummary :: ID -> [Value] -> Simulator (Pathsum DMod2)
 generateGateSummary id cargs = case Map.lookup id stdlib of
-  Just ps -> return . toDualRail $ ps cargs
+  Just ps -> return $ ps cargs
   Nothing -> do
     binding <- searchBinding id
     case binding of
@@ -632,7 +637,7 @@ castValue ty val = case ty of
 
   TUInt m -> case val of
     VBool b     -> return . VUInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[])) b
-    VInt i      -> return . VUInt $ applyUnary (truncateM m . unsign) (setWidthM m . convertSign) i
+    VInt i      -> return . VUInt $ applyUnary (truncateM m) (setWidthM m . convertSign) i
     VUInt i     -> return . VUInt $ applyUnary (truncateM m) (setWidthM m) i
     VFloat f    -> return . VUInt . Concrete . truncate $ f
 
@@ -652,10 +657,7 @@ castValue ty val = case ty of
 
   _ -> error "Runtime cast error"
   
-  where unsign i = case i < 0 of
-          True  -> error "Casting negative value to unsigned integer"
-          False -> i
-        truncateM Nothing  ci = ci
+  where truncateM Nothing  ci = ci
         truncateM (Just m) ci = ci .&. ((1 `shiftL` (fromIntegral m)) - 1)
         setWidthM Nothing  si = si
         setWidthM (Just m) si = setWidth si (fromIntegral m)
@@ -701,10 +703,10 @@ evalModifiers = liftM (foldr (.) (\x -> x)) . mapM go where
     MCtrl _ neg (Just n) -> do
       let ctrl = if neg then negControlled else controlled
       i <- liftM resolveInt $ evalExpr 1 n
-      return $ \ps -> (iterate ctrl ps)!!i
+      return $ \ps -> (iterate ctrl ps)!!(fromInteger i)
     MPow _ n -> do
       i <- liftM resolveInt $ evalExpr 1 n
-      return $ \ps -> (iterate ((.>) ps) ps)!!(i-1)
+      return $ \ps -> (iterate ((.>) ps) ps)!!(fromInteger $ i-1)
 
 -- | Evaluates an access path
 evalAP :: SBool Var -> AccessPath ElaboratedType -> Simulator LValue
@@ -852,6 +854,12 @@ evalBop v1 op v2 = case (op, v1, v2) of
   (EqOp, VUInt i1, VUInt i2)    -> return . VBool $ applyBinary (==) (sEq) i1 i2
   (EqOp, VFloat f1, VFloat f2)  -> return . VBool . Concrete $ f1 == f2
   (EqOp, VCmplx c1, VCmplx c2)  -> return . VBool . Concrete $ c1 == c2
+
+  (NEqOp, VBool b1, VBool b2)    -> return . VBool $ applyBinary (/=) (\a b -> a + b) b1 b2
+  (NEqOp, VInt i1, VInt i2)      -> return . VBool $ applyBinary (/=) (sNEq) i1 i2
+  (NEqOp, VUInt i1, VUInt i2)    -> return . VBool $ applyBinary (/=) (sNEq) i1 i2
+  (NEqOp, VFloat f1, VFloat f2)  -> return . VBool . Concrete $ f1 /= f2
+  (NEqOp, VCmplx c1, VCmplx c2)  -> return . VBool . Concrete $ c1 /= c2
 
   (LTOp, VBool b1, VBool b2)    -> return . VBool $ applyBinary (<) (\a b -> (1+a)*b) b1 b2
   (LTOp, VInt i1, VInt i2)      -> return . VBool $ applyBinary (<) (sLT) i1 i2
@@ -1005,7 +1013,7 @@ simStmt p stmt = case stmt of
     qs'  <- mapM (evalAP p >=> resolveLoc) qs
     mod' <- evalModifiers mods
     gate <- generateGateSummary gid cs'
-    applyBlock p qs' (mod' gate)
+    applyBlock p qs' (toDualRail $ mod' gate)
     return Nothing
       
   SAnnotated _ annots stmt   -> simStmt p stmt

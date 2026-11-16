@@ -311,8 +311,13 @@ castable from to = case from of
 unify :: Type -> Type -> Maybe Type
 unify a b | a == b = Just a
           | otherwise = case a of
+              TBit -> case b of
+                TBool    -> Just $ TBool
+                TBit     -> Just $ TBit
+                _        -> Nothing
               TBool -> case b of
                 TBool    -> Just $ TBool
+                TBit     -> Just $ TBool
                 TInt j   -> Just $ TInt j
                 TUInt j  -> Just $ TUInt j
                 TFloat j -> Just $ TFloat j
@@ -724,8 +729,6 @@ tcExpr expr0 = case expr0 of
     expr' <- tcExpr expr'
     case tcBOp (typeof expr) bop (typeof expr') of
       Nothing -> do
-        logMsg $ show expr ++ ": " ++ show (typeof expr)
-        logMsg $ show expr' ++ ": " ++ show (typeof expr')
         logMsg $ "Type error at (" ++ show loc ++ ") in " ++ prettyPrintExpr expr0
         return $ EBOp (getAnnotation expr) expr bop expr'
       Just (lTyp, rTyp, resTyp) -> do
