@@ -223,8 +223,7 @@ data SimEnv = SimEnv {
   inactive :: [Frame],      -- | Inactive stack frames
   active   :: Frame,        -- | Active stack frame
   qheap    :: Pathsum DMod2,
-  fresher  :: Map ID Int,   -- | Per-variable freshness
-  decScope :: Bool
+  fresher  :: Map ID Int    -- | Per-variable freshness
 } deriving (Show)
 
 -- Testing testing
@@ -364,7 +363,7 @@ intOfBit b = if b then 1 else 0
 
 -- | Initial environment
 initEnv :: SimEnv
-initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty False
+initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty
 
 -- | Opens a new local scope
 openScope :: Simulator ()
@@ -377,14 +376,12 @@ closeScope = modify $ \env -> env { active = tail $ active env }
 -- | Opens a new procedure scope
 openProcScope :: Simulator ()
 openProcScope = modify $ \env -> env { active = [Map.empty],
-                                       inactive = active env : inactive env,
-                                       decScope = True }
+                                       inactive = active env : inactive env }
 
 -- | Restores the local scope after a procedure
 closeProcScope :: Simulator ()
 closeProcScope = modify $ \env -> env { active   = head (inactive env),
-                                        inactive = tail (inactive env),
-                                        decScope = False }
+                                        inactive = tail (inactive env) }
 
 -- | Finds a binding in the environment
 searchBinding :: ID -> Simulator Value
@@ -394,12 +391,16 @@ searchBinding id = do
     Nothing -> error $ "Fatal: no binding found for " ++ show id
     Just v  -> return v
 
+-- | Determines whether the current scope is global
+isTopLevel :: SimEnv -> Bool
+isTopLevel env = null (inactive env) && (length (active env) == 1)
+
 -- | Adds a binding to the environment
 declare :: Bool -> ID -> Value -> Simulator ()
 declare isGlobal id val = do
   env <- get
   let (b:bs) = active env
-  case isGlobal && not (decScope env) of
+  case isGlobal && isTopLevel env of
     True  -> put $ env { globals = Map.insert id val (globals env) }
     False -> put $ env { active = (Map.insert id val b) : bs }
 
@@ -465,9 +466,9 @@ updateEnv id val = modify $ \env -> env { active = go (active env) } where
 -- | Assigns a value to an access path
 assignL :: SBool Var -> Value -> LValue -> Value -> Simulator ()
 assignL p old lval val
-  | p == 0 = return ()
+  | p == 0                                     = return ()
+  | p == 1, LID id <- lval                     = updateEnv id val
   | p == 1 && isConcrete old && isConcrete val = case lval of
-      LID id        -> updateEnv id val
       LSlice id lst ->
         let oldInt  = case old of
               VUInt (Concrete i) -> i
@@ -482,11 +483,13 @@ assignL p old lval val
         in
           updateEnv id val'
   | otherwise =
-    let oldBits = symbolicBits old
-        chnBits = symbolicBits val
-        (id,sl) = case lval of
-          LID id        -> (id, take (length oldBits) [0..])
-          LSlice id lst -> (id, lst)
+    let n       = getLength old
+        m       = getLength val
+        (id,sl,k) = case lval of
+          LID id        -> (id, take (max n m) [0..], max n m)
+          LSlice id lst -> (id, lst, max n (fromInteger $ maximum lst))
+        oldBits = symbolicBits k old
+        chnBits = symbolicBits (length sl) val
         newBits = updateBits oldBits sl chnBits
         val'    = case old of
           VUInt _ -> VUInt $ Symbolic $ SBits newBits
@@ -499,9 +502,13 @@ assignL p old lval val
                 if testBit j jidx then setBit i iidx else clearBit i iidx
           in
             foldl' go i $ zip (map fromInteger lst) [0..]
-        symbolicBits val = case val of
-          VUInt v -> unWrap $ toSymbolic v
-          VInt v  -> unWrap $ toSymbolic v
+        getLength val = case val of
+          VUInt v -> length $ unWrap $ toSymbolic v
+          VInt v  -> length $ unWrap $ toSymbolic v
+          VBool v -> 1
+        symbolicBits n val = case val of
+          VUInt v -> unWrap $ setWidth (toSymbolic v) n
+          VInt v  -> unWrap $ setWidth (toSymbolic v) n
           VBool v -> [toSymbolic v]
         updateBits i lst j =
           let go i (iidx, jidx) =
@@ -556,20 +563,21 @@ stdlib = Map.fromList $
    ("tdg", \_ -> tdggate),
    ("ccx", \_ -> ccxgate),
    ("swap", \_ -> swapgate),
-   ("gphase", \[o] -> gPhase (evalAngle o)),
-   ("rz", \[o] -> zexpgate (evalAngle o)),
-   ("rx", \[o] -> hgate .> zexpgate (evalAngle o) .> hgate),
-   ("ry", \[o] -> sdggate .> hgate .> zexpgate (evalAngle o) .> hgate .> sgate),
-   ("crz", \[o] -> controlled $ zexpgate (evalAngle o)),
+   ("gphase", \[o] -> gPhase (evalAngle o) <> gPhase (evalAngle o)),
+   ("rz", \[o] -> qasmrz (evalAngle o)),
+   ("rx", \[o] -> hgate .> qasmrz (evalAngle o) .> hgate),
+   ("ry", \[o] -> sdggate .> hgate .> qasmrz (evalAngle o) .> hgate .> sgate),
+   ("crz", \[o] -> controlled $ qasmrz (evalAngle o)),
    ("u3", \_ -> error "u3 gate not supported"),
    ("u2", \_ -> error "u2 gate not supported"),
    ("u1", \_ -> error "u1 gate not supported"),
    ("cu1", \_ -> error "cu1 gate not supported"),
    ("cu3", \_ -> error "cu3 gate not supported")]
-  where evalAngle o = case o of
-          VInt i -> fromDyadic . discretize . Continuous $ fromInteger 1
-          VFloat d -> fromDyadic . discretize . Continuous $ d
+  where evalAngle o  = case o of
+          VFloat d -> fromDyadic . discretize . Continuous $ d/2.0
           _ -> error "Invalid angle"
+        qasmrz theta = (rzgate theta .> rzgate theta) <> gPhase (-theta)
+
 
 -- | Transforms a pure-state operator to a dual-rail one
 toDualRail :: Pathsum DMod2 -> Pathsum DMod2
@@ -631,15 +639,15 @@ castValue ty val = case ty of
       
   TInt m -> case val of
     VBool b     -> return . VInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[0])) b
-    VInt i      -> return . VInt $ applyUnary (truncateM m) (setWidthM m) i
-    VUInt i     -> return . VInt $ applyUnary (truncateM m) (setWidthM m . promoteUnsigned) i
-    VFloat f    -> return . VInt . Concrete . truncate $ f
+    VInt i      -> return . VInt $ applyUnary (normalizeI m) (setWidthM m) i
+    VUInt i     -> return . VInt $ applyUnary (normalizeI m) (setWidthM m . promoteUnsigned) i
+    VFloat f    -> return . VInt . Concrete . normalizeI m . truncate $ f
 
   TUInt m -> case val of
     VBool b     -> return . VUInt $ applyUnary (intOfBit) (setWidthM m . SBits . (:[])) b
-    VInt i      -> return . VUInt $ applyUnary (truncateM m) (setWidthM m . convertSign) i
-    VUInt i     -> return . VUInt $ applyUnary (truncateM m) (setWidthM m) i
-    VFloat f    -> return . VUInt . Concrete . truncate $ f
+    VInt i      -> return . VUInt $ applyUnary (normalizeUI m) (setWidthM m . convertSign) i
+    VUInt i     -> return . VUInt $ applyUnary (normalizeUI m) (setWidthM m) i
+    VFloat f    -> return . VUInt . Concrete . normalizeUI m . truncate $ f
 
   TFloat _ -> case val of
     VInt si  -> return . VFloat . fromIntegral . castS . concretize $ si
@@ -657,8 +665,14 @@ castValue ty val = case ty of
 
   _ -> error "Runtime cast error"
   
-  where truncateM Nothing  ci = ci
-        truncateM (Just m) ci = ci .&. ((1 `shiftL` (fromIntegral m)) - 1)
+  where normalizeUI Nothing  ci = ci
+        normalizeUI (Just m) ci = ci .&. ((1 `shiftL` (fromIntegral m)) - 1)
+        normalizeI Nothing  ci = ci
+        normalizeI (Just m) ci =
+          let bits = ci .&. ((1 `shiftL` (fromIntegral m)) - 1)
+              modu = 1 `shiftL` (fromIntegral $ m - 1)
+          in
+            if bits >= modu then bits - (modu `shiftL` 1) else bits
         setWidthM Nothing  si = si
         setWidthM (Just m) si = setWidth si (fromIntegral m)
 {-----------------------------
