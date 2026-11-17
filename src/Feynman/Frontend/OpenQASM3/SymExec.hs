@@ -487,7 +487,7 @@ assignL p old lval val
         m       = getLength val
         (id,sl,k) = case lval of
           LID id        -> (id, take (max n m) [0..], max n m)
-          LSlice id lst -> (id, lst, max n (fromInteger $ maximum lst))
+          LSlice id lst -> (id, lst, max n (fromInteger $ 1 + (maximum lst)))
         oldBits = symbolicBits k old
         chnBits = symbolicBits (length sl) val
         newBits = updateBits oldBits sl chnBits
@@ -659,8 +659,8 @@ castValue ty val = case ty of
     VFloat f  -> return . VFloat $ f
 
   TCReg m -> case val of
-    VInt i -> return . VUInt $ applyUnary id (setWidthM (Just m) . convertSign) i
-    VUInt i -> return . VUInt $ applyUnary id (setWidthM (Just m)) i
+    VInt i -> return . VUInt $ applyUnary (normalizeUI (Just m)) (setWidthM (Just m) . convertSign) i
+    VUInt i -> return . VUInt $ applyUnary (normalizeUI (Just m)) (setWidthM (Just m)) i
     VBool b -> return . VUInt $ applyUnary intOfBit (setWidthM (Just m) . SBits . (:[])) b
 
   _ -> error "Runtime cast error"
