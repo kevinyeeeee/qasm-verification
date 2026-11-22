@@ -247,7 +247,9 @@ dereference typ = case typ of
 
 -- | Casting rules for openQASM 3 types
 castable :: Type -> Type -> Bool
-castable from to = case from of
+castable TBit to   = castable TBool to
+castable from TBit = castable from TBool
+castable from to   = case from of
   TBit -> case to of
     TBit    -> True
     TBool   -> True
@@ -310,6 +312,8 @@ castable from to = case from of
 --   Based on the greater than relation in the openQASM 3 and integer promotion rules (C99)
 unify :: Type -> Type -> Maybe Type
 unify a b | a == b = Just a
+          | a == TBit = unify TBool b
+          | b == TBit = unify a TBool
           | otherwise = case a of
               TBit -> case b of
                 TBool    -> Just $ TBool
@@ -395,27 +399,30 @@ tcUOp uop typ = case uop of
 --   Returns both the argument types and result type
 tcBOp :: Type -> BinOp -> Type -> Maybe (Type, Type, Type)
 tcBOp typ bop typ' = case bop of
-  AndOp    | isBitvec typ && isBitvec typ' -> retrn
-  OrOp     | isBitvec typ && isBitvec typ' -> retrn
-  XorOp    | isBitvec typ && isBitvec typ' -> retrn
-  LShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
-  RShiftOp | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
-  LRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
-  RRotOp   | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
-  EqOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  NEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  LTOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  LEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  GTOp     | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  GEqOp    | isJust typ'' && isComparable (fromJust typ'') -> retrb
-  PlusOp   | isNumeric typ && isNumeric typ' -> retrn
-  MinusOp  | isNumeric typ && isNumeric typ' -> retrn
-  TimesOp  | isNumeric typ && isNumeric typ' -> retrn
-  DivOp    | isNumeric typ && isNumeric typ' -> retrn
-  ModOp    | isNumeric typ && isNumeric typ' -> retrn
-  ModFnOp  | isNumeric typ && isNumeric typ' -> retrn
-  PowOp    | isNumeric typ && isNumeric typ' -> retrn
-  ConcatOp | isIndexable typ && isIndexable typ' -> retrn
+  LogicalAndOp | isBitvec typ && isBitvec typ' -> retrn
+  LogicalOrOp  | isBitvec typ && isBitvec typ' -> retrn
+  AndOp        | isBitvec typ && isBitvec typ' -> retrn
+  OrOp         | isBitvec typ && isBitvec typ' -> retrn
+  XorOp        | isBitvec typ && isBitvec typ' -> retrn
+  LShiftOp     | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  RShiftOp     | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  LRotOp       | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  RRotOp       | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  EqOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  NEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LTOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GTOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  PlusOp       | isNumeric typ && isNumeric typ' -> retrn
+  MinusOp      | isNumeric typ && isNumeric typ' -> retrn
+  TimesOp      | isNumeric typ && isNumeric typ' -> retrn
+  DivOp        | isNumeric typ && isNumeric typ' -> retrn
+  ModOp        | isNumeric typ && isNumeric typ' -> retrn
+  ModFnOp      | isNumeric typ && isNumeric typ' -> retrn
+  PowOp        | isNumeric typ && isNumeric typ' -> retrn
+  ConcatOp     | TQReg a <- typ, TQReg b <- typ' -> Just (typ, typ', TQReg (a+b))
+  ConcatOp     | TCReg a <- typ, TCReg b <- typ' -> Just (typ, typ', TCReg (a+b))
   _ -> Nothing
   where typ'' = unify typ typ'
         retrn = (\x -> (x,x,x)) <$> typ''
@@ -602,13 +609,27 @@ broadcast xs = case foldM go (-1) xs of
         AIndex (EType TQBit c v) var (EInt (pureType $ TUInt Nothing) i)
       _                            -> ap
       
-tcEq :: (AccessPath Location,Expr Location) -> TC (AccessPath ElaboratedType,Expr ElaboratedType)
+tcEq :: ([AccessPath Location],Expr Location) -> TC ([AccessPath ElaboratedType],Expr ElaboratedType)
 tcEq (ap,e) = do 
-  ap <- tcAccessPath ap
-  let et = typeof ap
-  modifyConstraint (\_ -> Just (toConstraint et));
+  paths <- mapM tcAccessPath ap
+  let p = head paths
+  let listtype = if isQuantum (typeof p) then
+        foldl addType (TQReg 0) paths
+      else
+        foldl addType (TCReg 0) paths
+  modifyConstraint (\_ -> Just (toConstraint listtype));
   e <- tcExpr e
-  return (ap,e)
+  return (paths,e)
+  where
+    addType t a = case (isQuantum t, isQuantum (typeof a)) of
+      (True , True ) -> TQReg (length t + length (typeof a))
+      (False, False) -> TCReg (length t + length (typeof a))
+    length t = case t of
+      TQBit          -> 1
+      TQReg n        -> n
+      TBool          -> 1
+      TCReg n        -> n
+      TUInt (Just n) -> n
 
 tcAnnotation :: Stmt Location -> Annotation Location -> TC (Annotation ElaboratedType)
 tcAnnotation _ (Other ss) = return (Other ss)
@@ -702,7 +723,7 @@ tcExpr expr0 = case expr0 of
     init <- tcExprAs init (TInt Nothing)
     step <- mapM (flip tcExprAs $ TInt Nothing) step
     end  <- tcExprAs end (TInt Nothing)
-    return $ ESlice (pureType $ TRange (TUInt Nothing)) init step end
+    return $ ESlice (pureType $ TRange (TInt Nothing)) init step end
     
   ESet loc exprs -> do
     exprs <- mapM (flip tcExprAs $ TUInt Nothing) exprs
@@ -767,6 +788,7 @@ tcExpr expr0 = case expr0 of
     expr <- tcExpr expr
     env <- get
     case typeof expr of
+      TBit           -> return $ Ket (pureType TQBit) expr
       TBool          -> return $ Ket (pureType TQBit) expr
       TCReg n        -> return $ Ket (pureType (TQReg n)) expr
       TUInt (Just n) -> return $ Ket (pureType (TQReg n)) expr
@@ -899,25 +921,6 @@ tcAccessPath ap = case ap of
       _ -> do
         logMsg $ "Type error at (" ++ show loc ++ "): invalid index type"
         return $ AIndex (pureType TUnit) var expr
-  AList loc [] -> return $ AList (pureType (TFloat Nothing)) []
-  AList loc paths -> do
-    paths <- mapM tcAccessPath paths
-    let p = head paths
-    let listtype = if isQuantum (typeof p) then
-          foldl addType (TQReg 0) paths
-        else
-          foldl addType (TCReg 0) paths
-    return $ AList (pureType listtype) paths
-  where
-    addType t a = case (isQuantum t, isQuantum (typeof a)) of
-      (True , True ) -> TQReg (length t + length (typeof a))
-      (False, False) -> TCReg (length t + length (typeof a))
-    length t = case t of
-      TQBit          -> 1
-      TQReg n        -> n
-      TBool          -> 1
-      TCReg n        -> n
-      TUInt (Just n) -> n
 
 -- | Resolves a type
 resolveType :: TypeExpr Location -> TC Type

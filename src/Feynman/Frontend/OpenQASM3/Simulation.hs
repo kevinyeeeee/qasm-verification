@@ -212,7 +212,7 @@ offsetListOfPath path = do
               Symbolic (TQReg n) offset -> return [fromInteger offset + fromInteger i]
             Nothing -> error "binding not found"
         _      -> error "index by non-int" 
-    AList _ as -> liftM concat $ mapM offsetListOfPath as
+   -- AList _ as -> liftM concat $ mapM offsetListOfPath as
 
 -- | Gives the unicode representation of the ith offset of v
 varOfOffset :: ID -> Integer -> String
@@ -672,7 +672,7 @@ simAnnotated p annots stmt = case stmt of
 verifyAssert :: [(AccessPath a, Expr a)] -> Simulator ()
 verifyAssert conds = error "TODO"
 
-simWhileWithInv :: [(AccessPath ElaboratedType, Expr ElaboratedType)] -> SBool Var -> Expr ElaboratedType -> Stmt ElaboratedType -> Simulator ()
+simWhileWithInv :: [([AccessPath ElaboratedType], Expr ElaboratedType)] -> SBool Var -> Expr ElaboratedType -> Stmt ElaboratedType -> Simulator ()
 simWhileWithInv inv p cond body = do
   liftIO $ putStrLn $ "Verifying loop.."
   ((qAP,qPS),(cAP,cPS)) <- foldM extendPS (([],identity 0), ([],identity 0)) inv
@@ -733,7 +733,7 @@ simWhileWithInv inv p cond body = do
   liftIO $ putStrLn $ ""
   return ()
 
-  where z' path expr = case typeof path of
+  where z' path expr = case typeof (head path) of
           TQBit   -> liftM Left $ simKet (Just 1) expr
           TQReg n -> liftM Left $ simKet (Just (fromInteger n)) expr
           TBool   -> do
@@ -748,12 +748,12 @@ simWhileWithInv inv p cond body = do
           TInt  _ -> liftM (\i -> Left $ ket i) (exprToBoolPolyList expr)
           e -> error $ show expr
 
-        extendPS :: (([AccessPath ElaboratedType], Pathsum DMod2), ([AccessPath ElaboratedType], Pathsum DMod2)) -> (AccessPath ElaboratedType, Expr ElaboratedType) -> Simulator (([AccessPath ElaboratedType], Pathsum DMod2), ([AccessPath ElaboratedType], Pathsum DMod2))
+        extendPS :: (([AccessPath ElaboratedType], Pathsum DMod2), ([AccessPath ElaboratedType], Pathsum DMod2)) -> ([AccessPath ElaboratedType], Expr ElaboratedType) -> Simulator (([AccessPath ElaboratedType], Pathsum DMod2), ([AccessPath ElaboratedType], Pathsum DMod2))
         extendPS ((qap, qPS),(cap,cPS)) (path,expr) = do
           ps <- z' path expr
           case ps of
-            Left ps'  -> return ((qap++[path],qPS <> ps'), (cap, cPS))
-            Right ps' -> return ((qap,qPS), (cap++[path], cPS <> ps'))
+            Left ps'  -> return ((qap++path,qPS <> ps'), (cap, cPS))
+            Right ps' -> return ((qap,qPS), (cap++path, cPS <> ps'))
 
         applyInv :: Pathsum DMod2 -> [Int] -> Pathsum DMod2 -> Pathsum DMod2
         applyInv inv indices ps = inv { outDeg = n, outVals = ovals' } where
@@ -762,12 +762,12 @@ simWhileWithInv inv p cond body = do
           replace i v xs = let (b, _:a) = splitAt i xs in b ++ v:a
           
 
-verifyDef :: ID -> [(AccessPath ElaboratedType, Expr ElaboratedType)] -> [(AccessPath ElaboratedType, Expr ElaboratedType)] -> [Expr ElaboratedType] -> [(ID, TypeExpr ElaboratedType)] -> Stmt ElaboratedType -> Simulator (Maybe (Pathsum DMod2))
+verifyDef :: ID -> [([AccessPath ElaboratedType], Expr ElaboratedType)] -> [([AccessPath ElaboratedType], Expr ElaboratedType)] -> [Expr ElaboratedType] -> [(ID, TypeExpr ElaboratedType)] -> Stmt ElaboratedType -> Simulator (Maybe (Pathsum DMod2))
 verifyDef id pre post refs binds body = do
   binds' <- traverse (\(a, x) -> (,) a <$> typeExprToType x) binds
   verifyDef' id pre post refs binds' body
 
-verifyDef' :: ID -> [(AccessPath ElaboratedType, Expr ElaboratedType)] -> [(AccessPath ElaboratedType, Expr ElaboratedType)] -> [Expr ElaboratedType] -> [(ID, Type)] -> Stmt ElaboratedType -> Simulator (Maybe (Pathsum DMod2))
+verifyDef' :: ID -> [([AccessPath ElaboratedType], Expr ElaboratedType)] -> [([AccessPath ElaboratedType], Expr ElaboratedType)] -> [Expr ElaboratedType] -> [(ID, Type)] -> Stmt ElaboratedType -> Simulator (Maybe (Pathsum DMod2))
 verifyDef' id pre post refs bindings body = do
   liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
   start <- liftIO $ getCPUTime
@@ -817,7 +817,7 @@ verifyDef' id pre post refs bindings body = do
       in
         t1 ++ "/" ++ t2 ++ "/" ++ show c where
 
-    (outPaths, _) = unzip post
+    outPaths = concat . fst $ unzip post
 
     declareAll = forM bindings (\(id, typ) -> declareSymbolic id typ Nothing)
 
@@ -825,9 +825,9 @@ verifyDef' id pre post refs bindings body = do
       let bra = evalBra path
       (initKet, eqRef) <- z' path expr
       let t = grind bra <> grind initKet
-      offsets <- offsetListOfPath path
+      offsets <- concat <$> mapM offsetListOfPath path
       qwidth <- getQWidth
-      let offsets' = if isQuantum (typeof path) then offsets ++ (map (+qwidth) offsets) else offsets
+      let offsets' = if isQuantum (typeof $ head path) then offsets ++ (map (+qwidth) offsets) else offsets
       env <- get
       modify $ \env -> env { pathsum = grind $ applyOn t offsets' (pathsum env) }
       return eqRef
@@ -841,7 +841,7 @@ verifyDef' id pre post refs bindings body = do
     applyEqRef p = let pred = Pathsum 0 0 0 0 (lift $ ofVar (FVar "%%%") * (p + (rename renameFVar p))) [] in
       modify $ \env -> env { pathsum = sumover ["%%%"] (pred <> pathsum env) }
 
-    z' path expr = case typeof path of
+    z' path expr = case typeof (head path) of
       TQBit   -> liftM (\x -> (x <> conjugate (renameKet x), [])) $ simKet (Just 1) expr
       TQReg n -> liftM (\x -> (x <> conjugate (renameKet x), [])) $ simKet (Just (fromInteger n)) expr
       TBool   -> do
@@ -866,8 +866,8 @@ verifyDef' id pre post refs bindings body = do
       mapM applyCond post
 
 -- | takes access paths to symbolic state destructor (bra) 
-evalBra :: AccessPath ElaboratedType -> Pathsum DMod2
-evalBra path = dens . simA $ path
+evalBra :: [AccessPath ElaboratedType] -> Pathsum DMod2
+evalBra path = dens . foldr1 (<>) . map simA $ path
   where
     simA p = case p of
       AVar typ aid            -> case ty typ of
@@ -878,9 +878,9 @@ evalBra path = dens . simA $ path
       AIndex typ aid (EInt _ i) -> case ty typ of
         TQBit -> bra [ ofVar (varOfOffset aid i) ]
         TBool -> bra [ ofVar (varOfOffset aid i) ]
-      AList typ as -> foldr1 (<>) (map simA as)
+      --AList typ as -> foldr1 (<>) (map simA as)
     dens = 
-      if isQuantum (typeof path) then
+      if isQuantum (typeof $ head path) then
         (\x -> x <> renameKet x)
       else
         (\x -> x)

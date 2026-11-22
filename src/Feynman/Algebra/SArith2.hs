@@ -158,9 +158,15 @@ fromSymbolic i@(SBits xs) = liftM (shiftSign . bitsToInt) $ mapM takeConstant xs
 isInteger :: SignBit (SBits a v) v => SBits a v -> Bool
 isInteger = isJust . fromSymbolic
 
--- | Forces a symbolic uint to a Nat. Throws an error if it is symbolic
+-- | Forces a concrete conversion. Throws an error if it is symbolic
 forceInteger :: SignBit (SBits a v) v => SBits a v -> Integer
 forceInteger = fromJust . fromSymbolic
+
+-- | Converts a symbolic bitstring to a polynomial
+toPolynomial :: SignBit (SBits a v) v => SBits a v -> PseudoBoolean v Integer
+toPolynomial i@(SBits xs) = val - sign where
+  val  = foldr (+) 0 [distribute (1 `shiftL` i) b | (i,b) <- zip [0..] xs]
+  sign = distribute (1 `shiftL` (length xs)) (getSign i)
 
 -- | Given x:uint[n], generates the list of indicator polynomials:
 --    [x==0, x==1, x==2, ..., x==2^n-1]

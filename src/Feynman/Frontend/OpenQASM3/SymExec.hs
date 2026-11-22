@@ -55,6 +55,9 @@ import qualified Feynman.Util.Unicode as U
     - Quantum variables and slices evaluate to lists of indicies
     - Classical variables in r-value context evaluate to their value
     - In lvalue context, evaluate to a view into the store
+
+  Types and values:
+    - Angles are currently represented directly as floating values
     
 -}
 
@@ -172,6 +175,7 @@ data Value =
             returns :: Maybe Type,
             body :: Stmt ElaboratedType,
             summary :: Maybe (Pathsum DMod2) }
+  | VLinOp (Pathsum DMod2) -- For path sums
   deriving (Show)
 
 -- | LValues for assignment
@@ -209,7 +213,7 @@ updateSymbolic v xs = case v of
 type SymExecM m = StateT SimEnv m
 
 -- | Basic simulator type
-type Simulator = SymExecM Identity
+type Simulator = SymExecM IO
 
 -- | Store type
 type Store = Map ID Value
@@ -223,7 +227,8 @@ data SimEnv = SimEnv {
   inactive :: [Frame],      -- | Inactive stack frames
   active   :: Frame,        -- | Active stack frame
   qheap    :: Pathsum DMod2,
-  fresher  :: Map ID Int    -- | Per-variable freshness
+  fresher  :: Map ID Int,   -- | Per-variable freshness
+  ghosts   :: [[Var]]       -- | Ghost variables from specifications
 } deriving (Show)
 
 -- Testing testing
@@ -258,6 +263,16 @@ ppEnv env = ["Globals:"] ++ ppStore "\t" (globals env) ++
 -- | Shortcut for printing
 printEnv :: SimEnv -> IO ()
 printEnv = mapM_ putStrLn . ppEnv
+
+-- | Pretty print an environment without globals
+ppEnv' :: SimEnv -> [String]
+ppEnv' env = ["Active frame:"] ++ ppFrame "\t" (active env) ++
+            concatMap (\(frame, i) -> ["Inactive #" ++ show i ++ ":"] ++ ppFrame "\t" frame) (zip (inactive env) [1..]) ++
+            ["Heap:"] ++ ["\t" ++ show (qheap env)]
+
+-- | Shortcut for printing
+printEnv' :: SimEnv -> IO ()
+printEnv' = mapM_ putStrLn . ppEnv'
 
 -- | Squashes all symbolic values onto a single pathsum for re-writing
 compress :: SimEnv -> (Pathsum DMod2, Int, [[Map ID (Int, Int)]])
@@ -343,14 +358,15 @@ getRoot :: LValue -> ID
 getRoot (LID id)      = id
 getRoot (LSlice id _) = id
 
--- | Resolves an l-value to a location
-resolveLoc :: LValue -> Simulator Int
+-- | Resolves an l-value to a list of location
+resolveLoc :: LValue -> Simulator [Int]
 resolveLoc lval = do
   binding <- searchBinding (getRoot lval)
   case (binding, lval) of
-    (VLoc i, LID _) -> return i
-    (VLocList xs, LSlice _ [i]) -> return $ xs!!(fromInteger i)
-    _                           ->
+    (VLoc i, LID _)            -> return [i]
+    (VLocList xs, LID _)       -> return xs
+    (VLocList xs, LSlice _ ys) -> return $ [xs!!(fromInteger i) | i <- ys]
+    _                          ->
       error $ "Could not resolve access path to a qubit identifier"
 
 -- | Promotes a bit to an int
@@ -363,25 +379,29 @@ intOfBit b = if b then 1 else 0
 
 -- | Initial environment
 initEnv :: SimEnv
-initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty
+initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty [[]]
 
 -- | Opens a new local scope
 openScope :: Simulator ()
-openScope = modify $ \env -> env { active = Map.empty : active env }
+openScope = modify $ \env -> env { active = Map.empty : active env,
+                                   ghosts = [] : ghosts env }
 
 -- | Closes the current local scope
 closeScope :: Simulator ()
-closeScope = modify $ \env -> env { active = tail $ active env }
+closeScope = modify $ \env -> env { active = tail $ active env,
+                                    ghosts = tail $ ghosts env }
 
 -- | Opens a new procedure scope
 openProcScope :: Simulator ()
-openProcScope = modify $ \env -> env { active = [Map.empty],
-                                       inactive = active env : inactive env }
+openProcScope = modify $ \env -> env { active   = [Map.empty],
+                                       inactive = active env : inactive env,
+                                       ghosts   = [] : ghosts env }
 
 -- | Restores the local scope after a procedure
 closeProcScope :: Simulator ()
 closeProcScope = modify $ \env -> env { active   = head (inactive env),
-                                        inactive = tail (inactive env) }
+                                        inactive = tail (inactive env),
+                                        ghosts   = tail $ ghosts env }
 
 -- | Finds a binding in the environment
 searchBinding :: ID -> Simulator Value
@@ -408,7 +428,7 @@ declare isGlobal id val = do
 declareParams :: [(ID, Type)] -> [Value] -> Simulator ()
 declareParams params args = mapM_ go $ zip params args where
   go ((id,_), val) = declare False id val
-    
+
 -- | Returns a fresh symbolic identifier for a variable
 freshen :: ID -> Simulator String
 freshen vid = do
@@ -519,6 +539,13 @@ assignL p old lval val
           in
             foldl' go i $ zip (map fromInteger lst) [0..] where
 
+-- | Finds all variables in a list of values
+expandVars :: [Value] -> [Var]
+expandVars = Set.toList . foldr (\a -> Set.union (go a)) Set.empty where
+  go x = case isSymbolic x of
+    Just ls -> Set.unions $ map vars ls
+    Nothing -> Set.empty
+            
 {-----------------------------
  Path sum utilities
  -----------------------------}
@@ -563,18 +590,23 @@ stdlib = Map.fromList $
    ("tdg", \_ -> tdggate),
    ("ccx", \_ -> ccxgate),
    ("swap", \_ -> swapgate),
-   ("gphase", \[o] -> gPhase (evalAngle o) <> gPhase (evalAngle o)),
-   ("rz", \[o] -> qasmrz (evalAngle o)),
-   ("rx", \[o] -> hgate .> qasmrz (evalAngle o) .> hgate),
-   ("ry", \[o] -> sdggate .> hgate .> qasmrz (evalAngle o) .> hgate .> sgate),
-   ("crz", \[o] -> controlled $ qasmrz (evalAngle o)),
+   ("gphase", \[o] -> gPhase (evalHalfAngle o) <> gPhase (evalHalfAngle o)),
+   ("p", \[o] -> rzgate (evalAngle o)),
+   ("rz", \[o] -> qasmrz (evalHalfAngle o)),
+   ("rx", \[o] -> hgate .> qasmrz (evalHalfAngle o) .> hgate),
+   ("ry", \[o] -> sdggate .> hgate .> qasmrz (evalHalfAngle o) .> hgate .> sgate),
+   ("cp", \[o] -> controlled $ rzgate (evalAngle o)),
+   ("crz", \[o] -> controlled $ qasmrz (evalHalfAngle o)),
    ("u3", \_ -> error "u3 gate not supported"),
    ("u2", \_ -> error "u2 gate not supported"),
    ("u1", \_ -> error "u1 gate not supported"),
    ("cu1", \_ -> error "cu1 gate not supported"),
    ("cu3", \_ -> error "cu3 gate not supported")]
-  where evalAngle o  = case o of
+  where evalHalfAngle o  = case o of
           VFloat d -> fromDyadic . discretize . Continuous $ d/2.0
+          _ -> error "Invalid angle"
+        evalAngle o  = case o of
+          VFloat d -> fromDyadic . discretize . Continuous $ d
           _ -> error "Invalid angle"
         qasmrz theta = (rzgate theta .> rzgate theta) <> gPhase (-theta)
 
@@ -614,11 +646,58 @@ generateGateSummary id cargs = case Map.lookup id stdlib of
     binding <- searchBinding id
     case binding of
       VProc _ _ _ (Just ps)         -> return ps
-      VProc params ret body Nothing -> error "Unimplemented" -- do
-        -- Generate a summary of the gate
-        -- env <- get
-        -- put $ env { pathsum = mempty, qwidth = 0, locals = [Map.empty] }
-        -- bindParams (zip params (repeat (TAngle Nothing))) cargs
+      VProc params ret body Nothing -> do
+        let (cparams, qparams) = span ((/= TQBit) . snd) params
+        compileGate cparams cargs qparams body
+
+-- | Compiles a gate to a path sum
+compileGate :: [(ID, Type)] -> [Value] -> [(ID, Type)] -> Stmt ElaboratedType -> Simulator (Pathsum DMod2)
+compileGate cparams cargs qparams body = do
+  openProcScope
+
+  let n = length qparams
+
+  declareParams cparams cargs
+  declareParams qparams (map VLoc [0..n-1])
+
+  ps <- go (identity n) body
+
+  closeProcScope
+  return $ grind ps
+
+  where go :: Pathsum DMod2 -> Stmt ElaboratedType -> Simulator (Pathsum DMod2)
+        go ps stmt = case stmt of
+          SSkip _             -> return ps
+          SBarrier _ _        -> return ps
+          SPragma _ _         -> return ps
+          SAnnotated _ _ stmt -> go ps stmt
+
+          SBlock _ stmts      -> do
+            openScope
+            ret <- foldM go ps stmts
+            closeScope
+            return ret
+
+          SFor _ (id, typ) expr stmt -> do
+            v <- evalExpr 1 expr
+            ty <- evalType typ
+            case v of
+              VList list -> do
+                let iter ps val = declare False id val >> go ps stmt
+                openScope
+                ret <- foldM iter ps list
+                closeScope
+                return ret
+              _          -> error "Fatal: couldn't reduce for loop to a list"
+
+          SGateCall _ mods gid cs qs -> do
+            cs'  <- mapM (evalExpr 1) cs
+            qs'  <- concat <$> mapM (evalAP 1 >=> resolveLoc) qs
+            mod' <- evalModifiers mods
+            gate <- generateGateSummary gid cs'
+            return $ applyOn (mod' gate) qs' ps
+
+          _ -> error $ "Unexpected statement in gate body: " ++ show stmt
 
 {-----------------------------
  Casting & data operations
@@ -799,6 +878,7 @@ evalExpr p expr = case expr of
 
   _ -> error $ show expr
 
+
 -- | Evaluates a unary operator on a value
 evalUop :: UOp -> Value -> Simulator Value
 evalUop op val = case (op, val) of
@@ -928,8 +1008,9 @@ evalBop v1 op v2 = case (op, v1, v2) of
   (PowOp, VCmplx c1, VCmplx c2)  -> return . VCmplx $ c1 ** c2
 
   (ConcatOp, VLocList l1, VLocList l2) -> return . VLocList $ l1 ++ l2
+  (ConcatOp, VUInt l1, VUInt l2) -> error "Unsupported creg concatenation"
 
-  _  -> error "Bad operands to binary operator"
+  _  -> error $ "Bad operands to binary operator: " ++ show v1 ++ " " ++ show op ++ " " ++ show v2
   
 -- | Simulates a declaration
 simDecl :: Decl ElaboratedType -> Simulator ()
@@ -956,6 +1037,11 @@ simDecl decl = case decl of
     dparams'  <- traverse (\(a, x) -> (,) a <$> evalType x) dparams
     declare True did (VProc dparams' dreturns' dbody Nothing)
 
+  DGate gid [] gqargs gbody -> do
+    let val = VProc (zip gqargs $ repeat TQBit) Nothing gbody Nothing
+    summary <- compileGate [] [] (zip gqargs $ repeat TQBit) gbody
+    declare True gid val
+
   DGate gid gparams gqargs gbody -> do
     let params = zip gparams (repeat $ TFloat Nothing) ++ zip gqargs (repeat TQBit)
     declare True gid (VProc params Nothing gbody Nothing)
@@ -963,6 +1049,15 @@ simDecl decl = case decl of
   DExtern _ _ _ -> error "TODO"
 
   DAlias  _ _   -> error "TODO"
+
+-- | Simulates a block of statements which may return
+seqStmts :: [Simulator (Maybe Value)] -> Simulator (Maybe Value)
+seqStmts []     = return Nothing
+seqStmts (s:ss) = do
+  ret <- s
+  case ret of
+    Nothing -> seqStmts ss
+    Just r  -> return ret
 
 -- | Simulate a statement
 simStmt :: SBool Var -> Stmt ElaboratedType -> Simulator (Maybe Value)
@@ -974,9 +1069,9 @@ simStmt p stmt = case stmt of
 
   SBlock _ stmts             -> do
     openScope
-    foldM (\m s -> (liftM $ mplus m) $ simStmt p s) Nothing stmts
+    ret <- seqStmts $ map (simStmt p) stmts
     closeScope
-    return Nothing
+    return ret
 
   SWhile _ cond stmt         -> error "While loops currently unsupported"
 
@@ -993,11 +1088,11 @@ simStmt p stmt = case stmt of
     ty <- evalType typ
     case v of
       VList list -> do
-        let iter ret val = (liftM $ mplus ret) (declare False id val >> simStmt p stmt)
+        let iter val = declare False id val >> simStmt p stmt
         openScope
-        foldM iter Nothing list
+        ret <- seqStmts $ map iter list
         closeScope
-        return Nothing
+        return ret
       _          -> error "Fatal: couldn't reduce for loop to a list"
 
   SReset _ (EVar _ id)       -> do
@@ -1017,20 +1112,20 @@ simStmt p stmt = case stmt of
     let root = case ap' of
           LID v      -> v
           LSlice v _ -> v
-    binding <- searchBinding root
     expr'   <- evalExpr p expr
+    binding <- searchBinding root
     assignL p binding ap' expr'
     return Nothing
-    
+
   SGateCall _ mods gid cs qs -> do
     cs'  <- mapM (evalExpr p) cs
-    qs'  <- mapM (evalAP p >=> resolveLoc) qs
+    qs'  <- concat <$> mapM (evalAP p >=> resolveLoc) qs
     mod' <- evalModifiers mods
     gate <- generateGateSummary gid cs'
     applyBlock p qs' (toDualRail $ mod' gate)
     return Nothing
       
-  SAnnotated _ annots stmt   -> simStmt p stmt
+  SAnnotated _ annots stmt   -> simAnnotated p annots stmt
 
   SReturn _ (Just e)         -> liftM Just $ evalExpr p e
   SReturn _ Nothing          -> return $ Just VUnit
@@ -1038,8 +1133,322 @@ simStmt p stmt = case stmt of
 
 -- | Simulates a program
 simProg :: Prog ElaboratedType -> Simulator (Maybe Value)
-simProg (Prog _ stmts) =
-  foldM (\m s -> (liftM $ mplus m) $ simStmt 1 s) Nothing stmts
+simProg (Prog _ stmts) = seqStmts $ map (simStmt 1) stmts
+
+{-----------------------------
+ Specifications
+ -----------------------------}
+
+-- | Adds a list of ghost variables to the ghost environment
+addGhosts :: [Var] -> Simulator ()
+addGhosts vs = modify $ \env -> env { ghosts = go (ghosts env) } where
+  go (x:xs) = (vs ++ x) : xs
+
+-- | Primes all the ghost variables in a path sum
+primeGhosts :: Pathsum DMod2 -> Simulator (Pathsum DMod2)
+primeGhosts ps = do
+  ghostVars <- concat <$> gets ghosts
+  let primer var = case var of
+        FVar v | var `elem` ghostVars -> FVar $ v ++ "'"
+        _                             -> var
+  return $ ps { phasePoly = rename primer (phasePoly ps),
+                outVals   = map (rename primer) (outVals ps) }
+
+-- | Preprocesses a specification to hoist all declarations
+ppSpec :: Expr ElaboratedType -> Simulator (Expr ElaboratedType)
+ppSpec expr = case expr of
+  ECast a t e  -> ppSpec e >>= return . ECast a t
+   
+  EMeasure a e -> ppSpec e >>= return . EMeasure a
+
+  EIndex a x i -> do
+    x' <- ppSpec x
+    i' <- ppSpec i
+    return $ EIndex a x' i'
+
+  ESet a l     -> do
+    l' <- mapM ppSpec l
+    return $ ESet a l' 
+
+  ESlice a start step stop -> do
+    start' <- ppSpec start
+    stop'  <- ppSpec stop
+    step'  <- maybe (return Nothing) (liftM Just . ppSpec) step
+    return $ ESlice a start' step' stop'
+
+  EUOp a uop e -> ppSpec e >>= return . EUOp a uop
+
+  EBOp a e1 bop e2 -> do
+    e1' <- ppSpec e1
+    e2' <- ppSpec e2
+    return $ EBOp a e1' bop e2'
+
+  ECall a id args -> mapM ppSpec args >>= return . ECall a id
+
+  EVarDec a id typ -> do
+    typ' <- evalType typ
+    val <- initializeVar id typ'
+    declare False id val
+    addGhosts $ expandVars [val]
+    return $ EVar a id
+
+  Ket a e -> ppSpec e >>= return . Ket a
+
+  Fun a params e -> ppSpec e >>= return . Fun a params
+
+  Sum a params e -> ppSpec e >>= return . Sum a params
+
+  Tensor a e1 e2 -> do
+    e1' <- ppSpec e1
+    e2' <- ppSpec e2
+    return $ Tensor a e1' e2'
+
+  Compose a e1 e2 -> do
+    e1' <- ppSpec e1
+    e2' <- ppSpec e2
+    return $ Compose a e1' e2'
+
+  Dagger a e -> ppSpec e >>= return . Dagger a
+
+  _ -> return expr
+  
+-- | Evaluates a specification expression
+evalSpec :: Expr ElaboratedType -> Simulator (Pathsum DMod2)
+evalSpec expr = case expr of
+  Ket _ subexpr -> do
+    subexpr <- evalExpr 1 subexpr
+    case (subexpr, typeof expr) of
+      (VBool b, TQBit)    -> return $ basis [toSymbolic b]
+      (VUInt ui, TQReg n) ->
+        let bits = unWrap $ setWidth (toSymbolic ui) (fromInteger n) in
+          return $ basis bits
+      _ -> error $ "evalSpec: unexpected result type: " ++ show subexpr ++ " : " ++ show (typeof expr)
+
+  Fun _ params expr -> do
+    params' <- mapM (\(id, Just ty) -> evalType ty >>= \ty -> return (id, ty)) params
+    vals    <- mapM (\(id, ty) -> initializeVar id ty) params'
+    openScope
+    declareParams params' vals
+    ps <- evalSpec expr
+    closeScope
+    return $ bind (map unF $ expandVars vals) ps
+
+  Sum _ params expr -> do
+    params' <- mapM (\(id, Just ty) -> evalType ty >>= \ty -> return (id, ty)) params
+    vals    <- mapM (\(id, ty) -> initializeVar id ty) params'
+    openScope
+    declareParams params' vals
+    ps <- evalSpec expr
+    closeScope
+    return $ sumover (map unF $ expandVars vals) ps
+
+  Tensor _ e1 e2 -> do
+    e1' <- evalSpec e1
+    e2' <- evalSpec e2
+    return $ e1' <> e2'
+
+  Compose _ e1 e2 -> do
+    e1' <- evalSpec e1
+    e2' <- evalSpec e2
+    return $ e1' .> e2'
+
+  Dagger _ e -> do
+    e' <- evalSpec e
+    return $ dagger e'
+
+  EUOp _ ExpOp a    -> do
+    a <- evalSpecExp a
+    return $ Pathsum 0 0 0 0 (cast fromDyadic a) []
+
+  EUOp _ SqrtOp a   -> error "Unimplemented"
+
+  EUOp _ NegOp a  -> do
+    a <- evalSpec a
+    return $ a <> gPhase 1
+
+  EBOp _ a PlusOp b -> do
+    a <- evalSpec a
+    b <- evalSpec b
+    return $ a + b
+
+  EBOp _ a MinusOp b -> do
+    a <- evalSpec a
+    b <- evalSpec b
+    return $ a * b
+
+  EBOp _ a DivOp b   -> error "Unimplemented"
+
+  EBOp _ a PowOp b   -> error "Unimplemented"
+    
+  _ -> error $ "evalSpec: unexpected expression " ++ prettyPrintExpr expr
+
+-- | Evaluates an exponential in a specification as a phase polynomial
+evalSpecExp :: Expr ElaboratedType -> Simulator (PseudoBoolean Var DyadicRational)
+evalSpecExp e = case e of
+  EPi _        -> return $ 1
+
+  ECast _ t e  -> evalSpecExp e
+
+  EBOp t a PlusOp b -> do
+    v1 <- evalSpecExp a
+    v2 <- evalSpecExp b
+    return $ v1 + v2
+
+  EBOp t a TimesOp b -> do
+    v1 <- evalSpecExp a
+    v2 <- evalSpecExp b
+    return $ v1 * v2
+
+  EBOp t a MinusOp b -> do
+    v1 <- evalSpecExp a
+    v2 <- evalSpecExp b
+    return $ v1 - v2
+
+  -- Evaluates the denominator to an integer
+  EBOp t a DivOp b -> do
+    v1 <- evalSpecExp a
+    v2 <- evalExpr 1 b
+    let v2' = toDenom v2
+    return $ scale v2' v1
+
+  ECall _ id args -> error "Unimplemented"
+
+  _ -> liftM liftValue $ evalExpr 1 e
+
+  where liftValue val = case val of
+          VBool (Concrete b)  -> constant (if b then 1 else 0)
+          VBool (Symbolic b)  -> lift b
+          VUInt (Concrete ui) -> constant (fromInteger ui)
+          VUInt (Symbolic ui) -> cast fromInteger $ toPolynomial ui
+          VInt (Concrete ui)  -> constant (fromInteger ui)
+          VInt (Symbolic ui)  -> cast fromInteger $ toPolynomial ui
+          VFloat f            -> constant $ discretize $ Continuous f
+          _                   -> error "Unexpected"
+        toDenom v = case v of
+          VUInt (Concrete ui) | popCount ui == 1 -> toDyadic (1 / (fromInteger ui))
+          VInt (Concrete i)   | popCount i == 1  -> toDyadic (1 / (fromInteger i))
+
+-- | Evaluates an annotation to a concrete heap state
+simAnnotated :: SBool Var -> [Annotation ElaboratedType] -> Stmt ElaboratedType -> Simulator (Maybe Value)
+simAnnotated p annots stmt = case (annots, stmt) of
+  ([Triple pre post refs], SDeclare _ decl) -> do
+    -- Run in a temporary environment
+    outer <- get
+    let local = outer { qheap = ket [] }
+    _ <- liftIO $ runStateT (checkDecl pre post refs decl) local
+    simDecl decl
+    return Nothing
+  ([Assert a], SWhile _ cond body) -> error "unimplemented"
+  ([Assert a], _) -> do
+    checkAssertion a
+    simStmt p stmt
+
+-- | Verifies a procedure pre/post condition
+checkDecl :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+             [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+             [Expr ElaboratedType] ->
+             Decl ElaboratedType ->
+             Simulator ()
+checkDecl pre post refs decl = case decl of
+  DDef id params returns body -> do
+    openProcScope
+    mapM_ declareParam params
+    checkStmt pre post refs body
+    closeProcScope
+  DGate id [] args body -> do
+    openProcScope
+    mapM_ declareParam $ zip args (repeat TQBit)
+    checkStmt pre post refs body
+    closeProcScope
+  _ -> return ()
+  where declareParam (id, typ) = do
+          typ <- evalType typ
+          val <- initializeVar id typ
+          declare False id val
+  
+-- | Verifies a statement pre/post condition
+checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+             [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+             [Expr ElaboratedType] ->
+             Stmt ElaboratedType ->
+             Simulator ()
+checkStmt pre post refs stmt = do
+  (locs, ps, ps') <- fmap mconcat $ mapM evalCond pre
+  refinements <- mapM (evalExpr 1) refs
+  updateState locs ps ps'
+  -- testing
+  env <- get
+  liftIO $ putStrLn "Initial state:"
+  liftIO $ printEnv' env
+  --
+  ret <- simStmt 1 stmt
+  case ret of
+    Just v  -> declare False "ret" v
+    Nothing -> return ()
+  -- testing
+  env <- get
+  liftIO $ putStrLn "\nFinal state:"
+  liftIO $ printEnv' env
+  --
+  (locs, ps, ps') <- fmap mconcat $ mapM evalCond post
+  postPS <- grind <$> truncate (length locs) <$> (permute locs) <$> gets qheap
+  -- testing
+  liftIO $ putStrLn "\nFinal state, traced out:"
+  liftIO $ print postPS
+  --
+  let postSpecPS = grind $ interleave ps ps'
+  -- testing
+  liftIO $ putStrLn "\nSpec, rearranged:"
+  liftIO $ print postSpecPS
+  liftIO $ putStrLn "\nEqual?:"
+  liftIO $ print (fst $ uglyequiv postPS postSpecPS)
+  --
+
+  where evalCond (ap,expr) = do
+          ps   <- specToPS expr
+          ps'  <- conjugate <$> primeGhosts ps
+          locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+          return (locs, ps, ps')
+
+        updateState locs ps ps' = do
+          heap <- gets qheap
+          let ps''  = ps <> ps'
+          let (k,b) = splitAt (outDeg ps) (outVals ps'')
+          let st    = foldr go (outVals heap) lst where
+                lst          = zip locs (zip k b)
+                go (i,(p,d)) = set (prime i) p . set (dual i) d
+                set i p xs   = case splitAt i xs of
+                  (ls, _:rs) -> ls ++ (p:rs)
+                  _          -> error "Unexpected"
+          let heap' = heap { sde       = sde ps'',
+                             pathVars  = pathVars ps'',
+                             phasePoly = phasePoly ps'',
+                             outVals   = st }
+          modify $ \env -> env { qheap = heap' }
+
+        permute xs ps =
+          let st   = outVals ps
+              pref = concatMap (\i -> [st!!(prime i), st!!(dual i)]) xs
+              suff = [x | (i,x) <- zip [0..] st, (i `div` 2) `notElem` xs]
+          in
+            ps { outVals = pref ++ suff }
+
+        truncate n ps =
+          let qubits = [n..outDeg ps `div` 2-1] in
+            foldr (\i -> traceOut (prime i) (dual i)) ps qubits
+
+        interleave ps ps' = ps'' { outVals = st } where
+          n    = outDeg ps
+          ps'' = ps <> ps'
+          st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
+  
+-- | Verifies a procedure pre/post condition
+checkAssertion :: [([AccessPath a], Expr a)] -> Simulator ()
+checkAssertion assertion = error "unimplemented"
+  
+-- | Translates a spec expression to a pathsum
+specToPS :: Expr ElaboratedType -> Simulator (Pathsum DMod2)
+specToPS = ppSpec >=> evalSpec
 
 {-----------------------------
  Testing
@@ -1048,5 +1457,6 @@ simProg (Prog _ stmts) =
 -- | Convenience definition for testing
 simulate :: Prog ElaboratedType -> IO ()
 simulate prog = do
-  let (_,env) = runState (simProg prog) initEnv
-  printEnv env
+  (_,env) <- runStateT (simProg prog) initEnv
+  return ()
+  --printEnv' env

@@ -80,6 +80,22 @@ emp = NFAssertion [] (ILit 1) (ILit 1) (ILit 1) []
 
 {- Transformations -}
 
+-- | Normalizes expressions
+normalizeSpec :: SExpr -> SExpr
+normalizeSpec sexpr = case sexpr of
+  BExp s1 bop s2 -> BExp (normalizeSpec s1) bop (normalizeSpec s2)
+  UExp uop s1    -> UExp uop (normalizeSpec s1)
+  Call id xs     -> Call id (map normalizeSpec xs)
+  Ket s1         -> case normalizeSpec s1 of
+    Tensor s2 s3 -> Tensor (normalizeSpec $ Ket s2) (normalizeSpec $ Ket s3)
+    s2           -> Ket s2
+  Tensor s1 s2   -> Tensor (normalizeSpec s1) (normalizeSpec s2)
+  Compose s1 s2  -> Compose (normalizeSpec s1) (normalizeSpec s2)
+  Dagger s1      -> Dagger (normalizeSpec s1)
+  _              -> sexpr
+  
+  
+
 -- | Normalizes all assertions
 normalizeAssertions :: [Assertion] -> NFAssertion
 normalizeAssertions = eraseRefinements . foldr go emp where

@@ -9,7 +9,7 @@ def pc(uint[3] b) -> uint[2] {
 }
 
 // also works with user defined pc in place of popcount
-@pre e ~> b:bit[3], popcount(b) <= 1 , anc ~> |0,0> , q ~> |a:bit, a, a>
+@pre popcount(e) <= 1 , anc ~> |0,0> , q ~> |a:bit, a, a>
 @post q ~> |a, a, a >
 def err(qubit[3] q, qubit[2] anc, bit[3] e) {
     for int i in [0:2] {

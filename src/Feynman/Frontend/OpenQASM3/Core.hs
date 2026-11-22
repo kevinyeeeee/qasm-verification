@@ -31,9 +31,9 @@ type Location   = S.SourceRef
 
 data Annotation a = 
       Other (String,String)
-    | Assert [(AccessPath a,Expr a)]
+    | Assert [([AccessPath a],Expr a)]
     | Fn (Expr a,Expr a)
-    | Triple [(AccessPath a, Expr a)] [(AccessPath a, Expr a)] [Expr a]
+    | Triple [([AccessPath a], Expr a)] [([AccessPath a], Expr a)] [Expr a]
   deriving (Eq, Show)
 
 type Version    = (Int, Maybe Int)
@@ -142,6 +142,9 @@ isNumeric typeexpr = case typeexpr of
   TFloat _      -> True
   TAngle _      -> True
   TCmplx _      -> True
+  -- For specs
+  TQBit         -> True
+  TQReg _       -> True
   _             -> False
 
 isQuantum :: TypeExpr' a -> Bool
@@ -186,13 +189,11 @@ isIndexable typ = case typ of
 -- | Access paths. Either a variable or an index into a register/bit array
 data AccessPath a = AVar a ID
                   | AIndex a ID (Expr a)
-                  | AList a [AccessPath a] -- deprecated
                   deriving (Eq, Show)
 
 instance Annotated AccessPath where
   getAnnotation (AVar a _) = a
   getAnnotation (AIndex a _ _) = a
-  getAnnotation (AList a _) = a
 
 -- | Promotes an access path to an equivalent expression
 exprFromAP :: AccessPath a -> Expr a
@@ -359,7 +360,10 @@ prettyPrintAnnotation a = case a of
   Assert xs      -> "@assert " ++ showAssertion xs
   Fn    (e1, e2) -> prettyPrintExpr e1 ++ " --> " ++ prettyPrintExpr e2
   Triple pre post _ -> "@pre " ++ showAssertion pre ++ "\n@post " ++ showAssertion post
-  where showAssertion xs = intercalate ", " [prettyPrintAP a ++ " ~> " ++ prettyPrintExpr b | (a,b) <- xs]
+  where showAssertion xs = intercalate ", " [prettyPrintAPList a ++ " ~> " ++ prettyPrintExpr b | (a,b) <- xs]
+        prettyPrintAPList []  = "_"
+        prettyPrintAPList [x] = prettyPrintAP x
+        prettyPrintAPList xs  = "(" ++ intercalate ", " (map prettyPrintAP xs) ++ ")"
 
 -- | Pretty prints a declaration
 prettyPrintDecl :: Decl a -> [String]
@@ -462,7 +466,6 @@ prettyPrintAP :: AccessPath a -> String
 prettyPrintAP ap = case ap of
   AVar _ var       -> var
   AIndex _ var idx -> var ++ "[" ++ prettyPrintExpr idx ++ "]"
-  AList _ xs       -> intercalate ", " $ map prettyPrintAP xs
   
 -- | Pretty prints a gate modifier
 prettyPrintMod :: Modifier a -> String
@@ -507,15 +510,15 @@ typeFromSpec x Spec.Bit = TBool
 typeFromSpec x (Spec.Reg e) = TCReg (exprFromSpec x e)
 typeFromSpec x (Spec.UInt e) = TUInt . Just $ exprFromSpec x e
 
-accessPathFromSpec :: a -> [Spec.SExpr] -> AccessPath a
+accessPathFromSpec :: a -> [Spec.SExpr] -> [AccessPath a]
 accessPathFromSpec x es = case es of
-  [e] -> go e
-  _   -> AList x (map go es)
+  [e] -> [go e]
+  _   -> map go es
   where go (Spec.Var i Nothing) = AVar x i
         go (Spec.Var i (Just e')) = AIndex x i (exprFromSpec x e')
 
 exprFromSpec :: a -> Spec.SExpr -> Expr a
-exprFromSpec = efs
+exprFromSpec x = efs x . Spec.normalizeSpec
   where
     efs x (Spec.Var i Nothing) = EVar x i
     efs x (Spec.Var i (Just e')) = EIndex x (EVar x i) (efs x e')
@@ -803,7 +806,7 @@ translateAnnotation stmt node = case node of
     let (Spec.Mapping e1 e2) = SpecParser.parseFunction (SpecLexer.lexer str)
         e1lst = expand $ exprFromSpec c e1
         e2lst = expand $ exprFromSpec c e2
-        aplst = getArgList stmt
+        aplst = map (:[]) $ getArgList stmt
     in
       return $ Triple (zip aplst e1lst) (zip aplst e2lst) []
     --Right (Fn (exprFromSpec c e1, exprFromSpec c e2))
