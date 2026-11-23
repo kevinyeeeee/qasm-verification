@@ -30,6 +30,8 @@ import Data.List
 
 import Control.Monad.State.Strict hiding (lift)
 
+import System.CPUTime
+
 import Feynman.Core (ID, discretize, Angle(..))
 import Feynman.Algebra.Base
 import Feynman.Algebra.Pathsum.Balanced
@@ -40,6 +42,8 @@ import Feynman.Frontend.OpenQASM3.Core
 import Feynman.Frontend.OpenQASM3.TypeCheck hiding (Env, isConstant, openProcScope, closeProcScope, initEnv)
 
 import qualified Feynman.Util.Unicode as U
+
+import Feynman.Timing
 
 {- Notes
 
@@ -1351,11 +1355,13 @@ checkDecl :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              Simulator ()
 checkDecl pre post refs decl = case decl of
   DDef id params returns body -> do
+    liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
     openProcScope
     mapM_ declareParam params
     checkStmt pre post refs body
     closeProcScope
   DGate id [] args body -> do
+    liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
     openProcScope
     mapM_ declareParam $ zip args (repeat TQBit)
     checkStmt pre post refs body
@@ -1373,36 +1379,40 @@ checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              Stmt ElaboratedType ->
              Simulator ()
 checkStmt pre post refs stmt = do
+  start <- liftIO $ getCPUTime
+
+  -- Generate the initial state and classical refinements
   (locs, ps, ps') <- fmap mconcat $ mapM evalCond pre
   refinements <- mapM (evalExpr 1) refs
   updateState locs ps ps'
-  -- testing
-  env <- get
-  liftIO $ putStrLn "Initial state:"
-  liftIO $ printEnv' env
-  --
+
+  -- Simulate the body
   ret <- simStmt 1 stmt
   case ret of
     Just v  -> declare False "ret" v
     Nothing -> return ()
-  -- testing
-  env <- get
-  liftIO $ putStrLn "\nFinal state:"
-  liftIO $ printEnv' env
-  --
+
+  -- Generate the post condition
   (locs, ps, ps') <- fmap mconcat $ mapM evalCond post
   postPS <- grind <$> truncate (length locs) <$> (permute locs) <$> gets qheap
-  -- testing
-  liftIO $ putStrLn "\nFinal state, traced out:"
-  liftIO $ print postPS
-  --
   let postSpecPS = grind $ interleave ps ps'
-  -- testing
-  liftIO $ putStrLn "\nSpec, rearranged:"
-  liftIO $ print postSpecPS
-  liftIO $ putStrLn "\nEqual?:"
-  liftIO $ print (fst $ uglyequiv postPS postSpecPS)
-  --
+
+  -- Apply classical refinements to both final state and post condition
+  let postPS'     = applyRefinements postPS refinements
+  let postSpecPS' = applyRefinements postSpecPS refinements
+  middle <- liftIO $ getCPUTime
+
+  -- Check equivalence
+  let (res,count) = uglyequiv (grind postPS') (grind postSpecPS')
+  case res of
+    True -> do
+      end <- liftIO $ getCPUTime
+      liftIO $ putStrLn $ "  Success (" ++
+                          (format start middle end count) ++ ")"
+    False -> do
+      end <- liftIO $ getCPUTime
+      liftIO $ putStrLn $ "  Failed (" ++
+                          (format start middle end count) ++ ")"
 
   where evalCond (ap,expr) = do
           ps   <- specToPS expr
@@ -1441,6 +1451,18 @@ checkStmt pre post refs stmt = do
           n    = outDeg ps
           ps'' = ps <> ps'
           st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
+
+        applyRefinements ps vals = foldr go ps vals where
+          go val ps = case val of
+            VBool (Concrete b) -> if b then ps else 0 <> ps
+            VBool (Symbolic b) -> applyPredicate b ps
+            _                  -> error "Invalid value in classical predicate"
+
+        format s m e c =
+          let t1 = formatFloatN ((fromIntegral $ m - s) / 10^12) 6
+              t2 = formatFloatN ((fromIntegral $ e - m) / 10^12) 6
+          in
+            t1 ++ "/" ++ t2 ++ "/" ++ show c
   
 -- | Verifies a procedure pre/post condition
 checkAssertion :: [([AccessPath a], Expr a)] -> Simulator ()
