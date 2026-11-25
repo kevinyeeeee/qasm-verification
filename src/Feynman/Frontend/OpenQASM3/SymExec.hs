@@ -1159,60 +1159,60 @@ primeGhosts ps = do
                 outVals   = map (rename primer) (outVals ps) }
 
 -- | Preprocesses a specification to hoist all declarations
-ppSpec :: Expr ElaboratedType -> Simulator (Expr ElaboratedType)
-ppSpec expr = case expr of
-  ECast a t e  -> ppSpec e >>= return . ECast a t
+ppSpec :: Bool -> Expr ElaboratedType -> Simulator (Expr ElaboratedType)
+ppSpec quantum expr = case expr of
+  ECast a t e  -> ppSpec quantum e >>= return . ECast a t
    
-  EMeasure a e -> ppSpec e >>= return . EMeasure a
+  EMeasure a e -> ppSpec quantum e >>= return . EMeasure a
 
   EIndex a x i -> do
-    x' <- ppSpec x
-    i' <- ppSpec i
+    x' <- ppSpec quantum x
+    i' <- ppSpec quantum i
     return $ EIndex a x' i'
 
   ESet a l     -> do
-    l' <- mapM ppSpec l
+    l' <- mapM (ppSpec quantum) l
     return $ ESet a l' 
 
   ESlice a start step stop -> do
-    start' <- ppSpec start
-    stop'  <- ppSpec stop
-    step'  <- maybe (return Nothing) (liftM Just . ppSpec) step
+    start' <- ppSpec quantum start
+    stop'  <- ppSpec quantum stop
+    step'  <- maybe (return Nothing) (liftM Just . (ppSpec quantum)) step
     return $ ESlice a start' step' stop'
 
-  EUOp a uop e -> ppSpec e >>= return . EUOp a uop
+  EUOp a uop e -> ppSpec quantum e >>= return . EUOp a uop
 
   EBOp a e1 bop e2 -> do
-    e1' <- ppSpec e1
-    e2' <- ppSpec e2
+    e1' <- ppSpec quantum e1
+    e2' <- ppSpec quantum e2
     return $ EBOp a e1' bop e2'
 
-  ECall a id args -> mapM ppSpec args >>= return . ECall a id
+  ECall a id args -> mapM (ppSpec quantum) args >>= return . ECall a id
 
   EVarDec a id typ -> do
     typ' <- evalType typ
     val <- initializeVar id typ'
     declare False id val
-    addGhosts $ expandVars [val]
+    when quantum $ addGhosts (expandVars [val])
     return $ EVar a id
 
-  Ket a e -> ppSpec e >>= return . Ket a
+  Ket a e -> ppSpec quantum e >>= return . Ket a
 
-  Fun a params e -> ppSpec e >>= return . Fun a params
+  Fun a params e -> ppSpec quantum e >>= return . Fun a params
 
-  Sum a params e -> ppSpec e >>= return . Sum a params
+  Sum a params e -> ppSpec quantum e >>= return . Sum a params
 
   Tensor a e1 e2 -> do
-    e1' <- ppSpec e1
-    e2' <- ppSpec e2
+    e1' <- ppSpec quantum e1
+    e2' <- ppSpec quantum e2
     return $ Tensor a e1' e2'
 
   Compose a e1 e2 -> do
-    e1' <- ppSpec e1
-    e2' <- ppSpec e2
+    e1' <- ppSpec quantum e1
+    e2' <- ppSpec quantum e2
     return $ Compose a e1' e2'
 
-  Dagger a e -> ppSpec e >>= return . Dagger a
+  Dagger a e -> ppSpec quantum e >>= return . Dagger a
 
   _ -> return expr
   
@@ -1381,10 +1381,21 @@ checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
 checkStmt pre post refs stmt = do
   start <- liftIO $ getCPUTime
 
-  -- Generate the initial state and classical refinements
-  (locs, ps, ps') <- fmap mconcat $ mapM evalCond pre
-  refinements <- mapM (evalExpr 1) refs
-  updateState locs ps ps'
+  -- Generate the initial state
+  mapM evalPre pre
+  --(locs, ps, ps') <- fmap mconcat $ mapM evalCond pre
+  --updateState locs ps ps'
+
+  -- Hack for backwards compatibility
+  --mapM updateCState pre
+
+  env <- get
+  liftIO $ printEnv' env
+
+  -- Evaluate refinements
+  refinements  <- evalRefinements <$> mapM (evalExpr 1) refs
+  refinements' <- primeGhosts refinements
+  let guard = refinements <> refinements'
 
   -- Simulate the body
   ret <- simStmt 1 stmt
@@ -1393,14 +1404,25 @@ checkStmt pre post refs stmt = do
     Nothing -> return ()
 
   -- Generate the post condition
+  (q',c') <- foldM evalPost ([],[]) post
+  let (q, c) = (reverse q', reverse c')
+  postPS     <- grind <$> formatResult (concat $ fst $ unzip q) (concat $ fst $ unzip c)
+  postSpecPS <- grind <$> generatePost (snd $ unzip q) (snd $ unzip c)
+
+{-
+  postPSQ <- truncate (length locs) 
   (locs, ps, ps') <- fmap mconcat $ mapM evalCond post
   postPS <- grind <$> truncate (length locs) <$> (permute locs) <$> gets qheap
   let postSpecPS = grind $ interleave ps ps'
+-}
 
   -- Apply classical refinements to both final state and post condition
-  let postPS'     = applyRefinements postPS refinements
-  let postSpecPS' = applyRefinements postSpecPS refinements
+  let postPS'     = grind $ guard <> postPS
+  let postSpecPS' = grind $ guard <> postSpecPS
   middle <- liftIO $ getCPUTime
+
+  liftIO $ putStrLn $ "final state: " ++ show postPS'
+  liftIO $ putStrLn $ "final spec: " ++ show postSpecPS'
 
   -- Check equivalence
   let (res,count) = uglyequiv (grind postPS') (grind postSpecPS')
@@ -1414,11 +1436,89 @@ checkStmt pre post refs stmt = do
       liftIO $ putStrLn $ "  Failed (" ++
                           (format start middle end count) ++ ")"
 
-  where evalCond (ap,expr) = do
-          ps   <- specToPS expr
-          ps'  <- conjugate <$> primeGhosts ps
-          locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
-          return (locs, ps, ps')
+  where evalPre (ap,expr) = case isQuantum (typeof $ head ap) of
+          False -> do
+              expr' <- ppSpec False expr
+              simStmt 1 $ SAssign (pureType TUnit) (head ap) expr'
+              return ()
+          True  -> do
+              ps   <- ppSpec True expr >>= evalSpec
+              ps'  <- conjugate <$> primeGhosts ps
+              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+              assignQ locs ps ps'
+
+        assignQ locs ps ps' = do
+          heap <- gets qheap
+          let heap' = applyOn (overwrite' ps) (map prime locs) $
+                      applyOn (overwrite' ps') (map dual locs) heap
+          modify $ \env -> env { qheap = heap' }
+
+        evalPost (q,c) (ap,expr) = case isQuantum (typeof $ head ap) of
+          False -> do
+              expr' <- (ppSpec False >=> evalExpr 1) expr
+              case (expr', head ap) of
+                (VBool b, _)          -> return (q, (ap, toSymbolic b):c)
+                -- Hack, TODO fix
+                (VUInt bs, AVar a id) ->
+                  let t = typeof $ head ap
+                      bs' = case t of
+                        TUInt (Just n) -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
+                        TCReg n        -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
+                      n = length bs'
+                      aps = [AIndex a id (EInt a $ fromIntegral i) | i <- [0..n-1]]
+                  in
+                    return (q, zip (map (:[]) aps) bs' ++ c)
+                (VInt bs, AVar a id) ->
+                  let t = typeof $ head ap
+                      bs' = case t of
+                        TUInt (Just n) -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
+                        TCReg n        -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
+                      n = length bs'
+                      aps = [AIndex a id (EInt a $ fromIntegral i) | i <- [0..n-1]]
+                  in
+                    return (q, zip (map (:[]) aps) bs' ++ c)
+                _        -> error $ "Unexpected " ++ show expr' ++ " : " ++ show (head ap)
+          True  -> do
+              ps   <- ppSpec True expr >>= evalSpec
+              ps'  <- conjugate <$> primeGhosts ps
+              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+              return ((locs, (ps, ps')):q, c)
+
+        formatResult llst aplst = do
+          qPS <- truncate (length llst) <$> (permute llst) <$> gets qheap
+          cPS <- basis <$> mapM evalAPAsBool aplst
+          return $ qPS <> cPS
+
+        evalAPAsBool ap = do
+          val <- evalExpr 1 (exprFromAP ap)
+          case val of
+            VBool b -> return $ toSymbolic b
+            _       -> error "Unexpected"
+
+        generatePost pslst clst =
+          let pslst' = map (uncurry interleave) pslst in
+            return $ (foldr (<>) (identity 0) pslst') <> basis clst
+{-
+          True -> do
+          | isQuantum (typeof $ head ap) = do
+          | not (isQuantum $ typeof $ head ap) = return ([], 0, 0)
+          | otherwise = do
+              ps   <- specToPS expr
+              ps'  <- conjugate <$> primeGhosts ps
+              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+              return (locs, ps, ps')
+
+    evalCond (ap,expr)
+          | not (isQuantum $ typeof $ head ap) = return ([], 0, 0)
+          | otherwise = do
+              ps   <- specToPS expr
+              ps'  <- conjugate <$> primeGhosts ps
+              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+              return (locs, ps, ps')
+
+        updateCState (ap,expr)
+          | isQuantum (typeof $ head ap) = return ()
+          | otherwise = do
 
         updateState locs ps ps' = do
           heap <- gets qheap
@@ -1435,7 +1535,7 @@ checkStmt pre post refs stmt = do
                              phasePoly = phasePoly ps'',
                              outVals   = st }
           modify $ \env -> env { qheap = heap' }
-
+-}
         permute xs ps =
           let st   = outVals ps
               pref = concatMap (\i -> [st!!(prime i), st!!(dual i)]) xs
@@ -1452,11 +1552,18 @@ checkStmt pre post refs stmt = do
           ps'' = ps <> ps'
           st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
 
+        evalRefinements vals = foldr (<>) (identity 0) $ map go vals where
+          go val = case val of
+            VBool b -> predicate (toSymbolic b)
+            _                  -> error "Invalid value in classical predicate"
+            {-
+
         applyRefinements ps vals = foldr go ps vals where
           go val ps = case val of
             VBool (Concrete b) -> if b then ps else 0 <> ps
-            VBool (Symbolic b) -> applyPredicate b ps
+            VBool (Symbolic b) -> applyPredicate $ applyPredicate b ps
             _                  -> error "Invalid value in classical predicate"
+-}
 
         format s m e c =
           let t1 = formatFloatN ((fromIntegral $ m - s) / 10^12) 6
@@ -1470,7 +1577,7 @@ checkAssertion assertion = error "unimplemented"
   
 -- | Translates a spec expression to a pathsum
 specToPS :: Expr ElaboratedType -> Simulator (Pathsum DMod2)
-specToPS = ppSpec >=> evalSpec
+specToPS = ppSpec True >=> evalSpec
 
 {-----------------------------
  Testing
