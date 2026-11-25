@@ -147,6 +147,27 @@ isNumeric typeexpr = case typeexpr of
   TQReg _       -> True
   _             -> False
 
+-- | Classifies types as integral
+isIntegral :: TypeExpr' a -> Bool
+isIntegral typeexpr = case typeexpr of
+  TUInt  _      -> True
+  TInt   _      -> True
+  _             -> False
+
+-- | Classifies types as integral or Boolean
+isIntegralOperand :: TypeExpr' a -> Bool
+isIntegralOperand typeexpr = case typeexpr of
+  TBool         -> True
+  TBit          -> True
+  _             -> isIntegral typeexpr
+
+-- | Classifies operand types as integral
+integralOperands :: TypeExpr' a -> TypeExpr' a -> Bool
+integralOperands t1 t2 = isIntegralOperand t1 &&
+                         isIntegralOperand t2 &&
+                         (isIntegral t1 || isIntegral t2)
+
+-- | Classifies types as quantum
 isQuantum :: TypeExpr' a -> Bool
 isQuantum typeexpr = case typeexpr of
   TQReg _ -> True

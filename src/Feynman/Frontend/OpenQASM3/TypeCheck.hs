@@ -106,6 +106,14 @@ getConstraint = do
   env <- get 
   return (constraints env)
 
+withConstraint :: TypeConstraints -> TC a -> TC a
+withConstraint expected tc = do
+  old <- gets constraints
+  modify $ \env -> env { constraints = expected }
+  result <- tc
+  modify $ \env -> env { constraints = old }
+  return result
+
 defaultType :: TypeConstraints -> TC Type
 defaultType (ConsCReg i) = return (TCReg i)
 defaultType ConsQBit = return TQBit
@@ -391,6 +399,7 @@ tcUOp uop typ = case uop of
   RealOp     | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TFloat Nothing)
   ImOp       | castable typ (TCmplx Nothing) -> Just (TCmplx Nothing, TFloat Nothing)
   NegOp      | isBitvec typ                  -> Just (typ, typ)
+  UMinusOp   | isIntegral typ                -> Just (TInt Nothing, TInt Nothing)
   UMinusOp   | isNumeric typ                 -> Just (typ, typ)
   PopcountOp | isBitvec typ                  -> Just (typ, TUInt Nothing)
   _                                          -> Nothing
@@ -408,25 +417,40 @@ tcBOp typ bop typ' = case bop of
   RShiftOp     | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
   LRotOp       | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
   RRotOp       | isBitvec typ && castable typ' (TUInt Nothing) -> Just (typ, TUInt Nothing, typ)
+  EqOp         | integralOperands typ typ' -> intCmp
   EqOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  NEqOp        | integralOperands typ typ' -> intCmp
   NEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LTOp         | integralOperands typ typ' -> intCmp
   LTOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  LEqOp        | integralOperands typ typ' -> intCmp
   LEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GTOp         | integralOperands typ typ' -> intCmp
   GTOp         | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  GEqOp        | integralOperands typ typ' -> intCmp
   GEqOp        | isJust typ'' && isComparable (fromJust typ'') -> retrb
+  PlusOp       | integralOperands typ typ' -> intOp
   PlusOp       | isNumeric typ && isNumeric typ' -> retrn
+  MinusOp      | integralOperands typ typ' -> intOp
   MinusOp      | isNumeric typ && isNumeric typ' -> retrn
+  TimesOp      | integralOperands typ typ' -> intOp
   TimesOp      | isNumeric typ && isNumeric typ' -> retrn
+  DivOp        | integralOperands typ typ' -> intOp
   DivOp        | isNumeric typ && isNumeric typ' -> retrn
+  ModOp        | integralOperands typ typ' -> intOp
   ModOp        | isNumeric typ && isNumeric typ' -> retrn
+  ModFnOp      | integralOperands typ typ' -> intOp
   ModFnOp      | isNumeric typ && isNumeric typ' -> retrn
+  PowOp        | integralOperands typ typ' -> intOp
   PowOp        | isNumeric typ && isNumeric typ' -> retrn
   ConcatOp     | TQReg a <- typ, TQReg b <- typ' -> Just (typ, typ', TQReg (a+b))
   ConcatOp     | TCReg a <- typ, TCReg b <- typ' -> Just (typ, typ', TCReg (a+b))
   _ -> Nothing
-  where typ'' = unify typ typ'
-        retrn = (\x -> (x,x,x)) <$> typ''
-        retrb = (\x -> (x,x,TBool)) <$> typ''
+  where typ''  = unify typ typ'
+        retrn  = (\x -> (x,x,x)) <$> typ''
+        retrb  = (\x -> (x,x,TBool)) <$> typ''
+        intOp  = Just (TInt Nothing, TInt Nothing, TInt Nothing)
+        intCmp = Just (TInt Nothing, TInt Nothing, TBool)
 
 -- | Inserts an explicit cast if necessary
 coerce :: Expr ElaboratedType -> Type -> TC (Expr ElaboratedType)
@@ -627,6 +651,7 @@ tcEq (ap,e) = do
     length t = case t of
       TQBit          -> 1
       TQReg n        -> n
+      TBit           -> 1
       TBool          -> 1
       TCReg n        -> n
       TUInt (Just n) -> n
@@ -642,9 +667,9 @@ tcAnnotation _ (Fn (e1,e2)) = do
   return (Fn (e1, e2))
 tcAnnotation stmt (Triple pre post refs) = case stmt of
   SDeclare _ decl -> 
-    let params = case decl of
-          DDef  {dparams = p} -> p
-          DGate {gparams = p, gqargs = args} -> zip p (repeat $ TAngle Nothing) ++ zip args (repeat TQBit)
+    let (params, ret) = case decl of
+          DDef  {dparams = p, dreturns = d} -> (p, d)
+          DGate {gparams = p, gqargs = args} -> (zip p (repeat $ TAngle Nothing) ++ zip args (repeat TQBit), Nothing)
     in do
     let (ids, typeExprs) = unzip params
     types <- mapM resolveType typeExprs
@@ -652,6 +677,9 @@ tcAnnotation stmt (Triple pre post refs) = case stmt of
     -- Hack for passing declarations in annotations through
     pushScope
     pre <- mapM tcEq pre
+    case ret of
+      Nothing -> return ()
+      Just t  -> resolveType t >>= assign "ret" . pureType
     post <- mapM tcEq post
     refs <- mapM tcExpr refs
     annotScope <- gets (head . scopes)
@@ -792,11 +820,16 @@ tcExpr expr0 = case expr0 of
       TBool          -> return $ Ket (pureType TQBit) expr
       TCReg n        -> return $ Ket (pureType (TQReg n)) expr
       TUInt (Just n) -> return $ Ket (pureType (TQReg n)) expr
-      TInt _  -> case value . getAnnotation $ expr of
-        Just 0 -> return $ Ket (pureType TQBit) (EBool (pureType TBool) False)
-        Just 1 -> return $ Ket (pureType TQBit) (EBool (pureType TBool) True)
+      TInt _  -> case (c, value . getAnnotation $ expr) of
+        (ConsQReg n, _) -> do
+          expr' <- coerce expr (TUInt (Just n))
+          return $ Ket (pureType (TQReg n)) expr'
+        (_, Just 0) -> do
+          return $ Ket (pureType TQBit) (EBool (pureType TBool) False)
+        (_, Just 1) -> do
+          return $ Ket (pureType TQBit) (EBool (pureType TBool) True)
         _      -> return $ Ket (pureType t) expr
-      _       -> error $ "Loc: " ++ show loc ++ ", invalid type of ket: " ++ show expr ++ "\n  error messages: " ++ concat (map (\s -> "\n" ++ show s) (errs env)) ++ "\n\nEnv: " ++ show (scopes env)
+      _       -> error $ "Loc: " ++ show loc ++ ", invalid type of ket"
 
   Fun _ _ _ -> error "TODO"
 
@@ -814,8 +847,8 @@ tcExpr expr0 = case expr0 of
     return $ Sum (getAnnotation expr) binds expr
 
   Tensor loc expr1 expr2 -> do
-    expr1 <- tcExpr expr1
-    expr2 <- tcExpr expr2
+    expr1 <- withConstraint ConsTop $ tcExpr expr1
+    expr2 <- withConstraint ConsTop $ tcExpr expr2
     let ty = case (typeof expr1, typeof expr2) of
           (TQReg n , TQReg m) -> TQReg (n+m)
           (TQBit   , TQReg m) -> TQReg (m+1)
