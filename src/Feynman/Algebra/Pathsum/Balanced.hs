@@ -275,6 +275,12 @@ compute xs = Pathsum 0 (Set.size fv) (length xs) 0 0 $ map (rename sub) xs
 overwrite :: (Eq g, Num g) => [SBool Var] -> Pathsum g
 overwrite xs = Pathsum 0 n n 0 0 xs where n = length xs
 
+-- | Assigns a qubit by mapping |x> -> ps
+overwrite' :: (Eq g, Num g) => Pathsum g -> Pathsum g
+overwrite' ps
+  | inDeg ps /= 0 = error "Can't overwrite a state with an operator"
+  | otherwise     = ps { inDeg = outDeg ps }
+
 -- | Breaks the connection between inputs and outputs by mapping
 --   any input basis state to the maximally mixed state. Non-unitary
 disconnect :: (Eq g, Num g) => Int -> Pathsum g
@@ -387,6 +393,9 @@ epsilon = Pathsum 2 2 0 1 p []
 unitsum :: (Eq g, Abelian g, Dyadic g) => Pathsum g
 unitsum = Pathsum 1 0 0 1 ((-constant (half * half)) + distribute half (ofVar (PVar 0))) []
 
+-- | Predicate --- evaluates to 0 or 1
+predicate :: (Eq g, Abelian g) => SBool Var -> Pathsum g
+predicate p = Pathsum 2 0 0 1 (lift $ ofVar (PVar 0) * (1 + p)) []
 
 {----------------------------
  Matrices
