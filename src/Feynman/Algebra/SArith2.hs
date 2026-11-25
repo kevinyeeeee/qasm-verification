@@ -245,9 +245,7 @@ sPopcount (SBits s) = foldl sPlus (SBits $ replicate (length s) 0) $ map (\a -> 
  Plus, Minus, Neg, Abs, Times, Div, Mod, Pow
  ----------------------------}
 
--- | plus(x, y)[i] = x[i] + y[i] + c[i-1]
---            c[i] = x[i] y[i] + (x[i] + y[i]) c[i-1]
---   cast to size of first arg
+-- | Non-overflowing addition
 sPlus :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v
 sPlus s t = SBits $ go 0 $ extend $ unifyWidth s t where
   go c (SBits [], SBits [])         = []
@@ -256,9 +254,11 @@ sPlus s t = SBits $ go 0 $ extend $ unifyWidth s t where
 
   extend (s,t) = (setWidth s (n+1), setWidth t (n+1)) where n = getWidth s
   
--- | Negating a number mod 2^n using 2's complement
+-- | Negating a number. Non-overflowing for signed,  mod 2^n for unsigned
 sNeg :: SignBit (SBits a v) v => SBits a v -> SBits a v
-sNeg s = setWidth (sPlus (makeSymbolic 1) (sNot s)) (getWidth s)
+sNeg s
+  | isSign s  = sPlus (makeSymbolic 1) (sNot s)
+  | otherwise = setWidth (sPlus (makeSymbolic 1) (sNot s)) (getWidth s)
 
 -- | Absolute value of a number
 sAbs :: SignBit (SBits a v) v => SBits a v -> SBits a v
@@ -292,15 +292,15 @@ sDiv s t | all (== 0) (unWrap t) = error "Divide by 0"
 sQuot :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v
 sQuot s t = ite (getSign s' + getSign t') (sNeg res) res where
   res     = setWidth (fst $ sDiv (sAbs s') (sAbs t')) n
-  (s',t') = unifyWidth s t
-  n       = getWidth s'
+  n       = max (getWidth s) (getWidth t) + (if isSign s then 1 else 0)
+  (s',t') = (setWidth s n, setWidth t n)
 
 -- | Remainder mod 2^n
 sMod :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v
 sMod s t = ite (getSign s') (sNeg res) res where
   res     = setWidth (snd $ sDiv (sAbs s') (sAbs t')) n
-  (s',t') = unifyWidth s t
-  n       = getWidth s'
+  n       = max (getWidth s) (getWidth t) + (if isSign s then 1 else 0)
+  (s',t') = (setWidth s n, setWidth t n)
 
 -- | Power mod 2^n
 sPow :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v
