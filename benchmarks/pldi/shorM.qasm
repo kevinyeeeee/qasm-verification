@@ -188,7 +188,7 @@ def addModM(uint[n] m, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
 //@pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |(a + (b:uint[n]{b < M})) % M>, anc ~> |0,0,0>, store ~> |0>
 //@post m ~> M,                q ~> |a>,                r ~> |b>,      anc ~> |0,0,0>, store ~> |0>
 @pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0,0,0>, store ~> |0>
-@post m ~> M,                q ~> |a>,                r ~> |(a-b) % M>,      anc ~> |0,0,0>, store ~> |0>
+@post m ~> M,                q ~> |a>,                r ~> |(b - a + M) % M>,      anc ~> |0,0,0>, store ~> |0>
 def subModM(uint[n] m, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
   // Clear the comparison bit
   ncomparator(r,q,anc[0],anc[1]);
@@ -270,6 +270,12 @@ def minv(uint[n] M, uint[n] a)-> uint[n] {
   return ret;
 }
 
+@pre  gcd(A, M) == 1, A > 0, A < M
+@post ret ~> 1
+def checkNew(uint[n] M, uint[n] A) -> uint[n] {
+  return (A * minv(M, A)) % M;
+}
+
 @pre  M ~> m:uint[n], A ~> a:uint[n]{ (gcd(a, m) == 1) && (a > 0) && (a < m) }, B ~> b:uint[n]
 @post B ~> 1
 def check(uint[n] M, uint[n] A, uint[n] B) {
@@ -296,34 +302,15 @@ def checkOrd(uint[n] M, uint[n] A, uint[n] ret) {
   uint[n] tmp;
   tmp = order(M, A);
   ret = 1;
-  for uint i in [1:2**n] {
+  for uint i in [1:2**n-1] {
     if (uint[n](i) <= tmp) {
     	ret = (ret * A) % M;
     }
   }
 }
 
-@pre  B ~> |b:uint[n] { b < 3 }>, C ~> |0>,         carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-@post B ~> |b>,                   C ~> |(2*b) % 3>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-def constOopMultinfty(qubit[n] B, qubit[n] C, qubit carry, qubit[n] cmps, qubit[3] X, qubit[n] ANC) {
-  uint[n] M = 3;
-  uint[n] A;
-  A = 2;
-
-  for uint j in [0:n-1] {
-    if (A[j] == 1) {
-      addModM(M, B, C, X, ANC);
-    }
-    shift(M, B, carry, cmps[j], X[0], ANC);
-  }
-
-  for uint k in [1:n] {
-    unshift(M, B, carry, cmps[n-k], X[0], ANC);
-  }
-}
-
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, M) == 1) && (a < M) },  B ~> |b:uint[n] { b < M }>, C ~> |0>,         carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-@post M ~> m,                  A ~> a,                                          B ~> |b>,                   C ~> |(a*b) % M>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
+@pre  M > 1, A < M,  B ~> |b:uint[n] { b < M }>, C ~> |0>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
+@post B ~> |b>, C ~> |(A*b) % M>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
 def constOopMult(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit carry, qubit[n] cmps, qubit[3] X, qubit[n] ANC) {
   for uint j in [0:n-1] {
     if (A[j] == 1) {

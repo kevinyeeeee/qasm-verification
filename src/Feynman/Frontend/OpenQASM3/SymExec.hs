@@ -188,8 +188,8 @@ data LValue =
   | LSlice ID [Integer] deriving (Show)
 
 -- | Checks whether a given value is symbolic
-isSymbolic :: Value -> Maybe [SBool Var]
-isSymbolic v = case v of
+symbolicVal :: Value -> Maybe [SBool Var]
+symbolicVal v = case v of
   VInt  (Right si)  -> return (unWrap si)
   VUInt (Right sui) -> return (unWrap sui)
   VBool (Right sb)  -> return [sb]
@@ -197,7 +197,7 @@ isSymbolic v = case v of
 
 -- | Checks whether a given value is symbolic
 isConcrete :: Value -> Bool
-isConcrete v = case isSymbolic v of
+isConcrete v = case symbolicVal v of
   Nothing -> True
   _       -> False
 
@@ -291,7 +291,7 @@ compress env = foldr go (qheap env, outDeg (qheap env), []) frames where
     let (ps', scoperef) = foldr absorb (ps, Map.empty) (Map.toList scope) in
       (ps', scoperef:scoperefs)
 
-  absorb (id, val) (ps, ref) = case isSymbolic val of
+  absorb (id, val) (ps, ref) = case symbolicVal val of
     Nothing -> (ps, ref)
     Just xs ->
       let ps' = ps { outDeg = outDeg ps + (length xs),
@@ -384,6 +384,10 @@ intOfBit b = if b then 1 else 0
 -- | Initial environment
 initEnv :: SimEnv
 initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty [[]]
+
+-- | Initial environment
+globalCtx :: SimEnv -> SimEnv
+globalCtx env = initEnv { globals = globals env }
 
 -- | Opens a new local scope
 openScope :: Simulator ()
@@ -487,6 +491,11 @@ updateEnv id val = modify $ \env -> env { active = go (active env) } where
     Just _  -> Map.insert id val x : xs
     Nothing -> x : go xs
 
+-- | Adds a summary to a procedure binding
+addSummary :: ID -> Pathsum DMod2 -> Simulator ()
+addSummary id ps = modify $ \env -> env { globals = go (globals env) } where
+  go = Map.adjust (\b -> b { summary = Just (grind ps) }) id
+
 -- | Assigns a value to an access path
 assignL :: SBool Var -> Value -> LValue -> Value -> Simulator ()
 assignL p old lval val
@@ -546,7 +555,7 @@ assignL p old lval val
 -- | Finds all variables in a list of values
 expandVars :: [Value] -> [Var]
 expandVars = Set.toList . foldr (\a -> Set.union (go a)) Set.empty where
-  go x = case isSymbolic x of
+  go x = case symbolicVal x of
     Just ls -> Set.unions $ map vars ls
     Nothing -> Set.empty
             
@@ -642,6 +651,63 @@ applyBlock :: Integral a => SBool Var -> [a] -> Pathsum DMod2 -> Simulator ()
 applyBlock p is ps = modify $ \env -> env { qheap = f (qheap env) } where
   f = applyPControlled ps p (concatMap (\i -> [prime i, dual i]) is)
 
+-- | Applies a summary
+applySummary :: SBool Var ->
+                [(ID, Type)] ->
+                [Value] ->
+                Maybe Type ->
+                Pathsum DMod2 ->
+                Simulator Value
+applySummary p params args ret summ = do
+  let (qargs, cargs) = partition (isQuantum . snd . fst) $ zip params args
+  let (summInst, ret) = peelReturn $ foldr applyArg summ cargs
+  let indices  = foldr collectIdx [] qargs
+  applyBlock p indices summInst
+  return ret
+
+  where applyArg ((id, ty), VBool b) = substFree id (toSymbolic b)
+        applyArg ((id, ty), val)     =
+          let bits = zip [0..] $ getBits (fromInteger $ getWidth ty) val in
+            flip (foldr (\(i,b) -> substFree (index id i) b)) bits
+
+        getBits n val = case val of
+          VUInt ui -> unWrap $ setWidth (toSymbolic ui) n
+          VInt i   -> unWrap $ setWidth (toSymbolic i) n
+          _        -> error "Unexpected"
+
+        getWidth ty = case ty of
+          TBool           -> 1
+          TBit            -> 1
+          TCReg j         -> j
+          TUInt (Just j)  -> j
+          TInt (Just j)   -> j
+          TAngle (Just j) -> j
+          _               -> error "Unexpected"
+
+        collectIdx ((id, ty), val) = case val of
+          VLoc i      -> (i:)
+          VLocList is -> (is ++)
+          _           -> error "Unexpected"
+
+        formatBits ty val = case (ty, val) of
+          (TBool,   [b]) -> VBool $ Symbolic b
+          (TBit,    [b]) -> VBool $ Symbolic b
+          (TCReg _, xs)  -> VUInt $ Symbolic $ SBits xs
+          (TUInt _, xs)  -> VUInt $ Symbolic $ SBits xs
+          (TAngle _, xs) -> VUInt $ Symbolic $ SBits xs
+          (TInt _, xs)   -> VInt $ Symbolic $ SBits xs
+          _              -> error "Unexpected"
+
+        peelReturn ps = case ret of
+          Nothing -> (ps, VUnit)
+          Just ty ->
+            let len   = fromInteger $ getWidth ty
+                (h,r) = splitAt (length l - len) l where l = outVals ps
+                ps'   = ps { outDeg = outDeg ps - len, outVals = h }
+            in
+              (ps', formatBits ty r)
+            
+
 -- | Generates a path sum for a basic gate
 generateGateSummary :: ID -> [Value] -> Simulator (Pathsum DMod2)
 generateGateSummary id cargs = case Map.lookup id stdlib of
@@ -702,6 +768,44 @@ compileGate cparams cargs qparams body = do
             return $ applyOn (mod' gate) qs' ps
 
           _ -> error $ "Unexpected statement in gate body: " ++ show stmt
+
+-- | Compiles a procedure to a path sum
+compileDef :: [(ID, Type)] -> Stmt ElaboratedType -> Maybe Type -> Simulator (Pathsum DMod2)
+compileDef params body returns = do
+  outer <- get
+
+  -- initialize the state
+  put $ globalCtx outer
+  mapM_ (\(id, ty) -> initializeVar id ty >>= declare False id) params
+  modify $ \env -> env { qheap = identity (outDeg $ qheap env) }
+
+  -- Run the body
+  ret <- simStmt 1 body
+
+  -- Tensor on the output
+  ps <- gets qheap
+  let ps' = case (ret, returns) of
+        (Nothing, Nothing) -> ps
+        (Just r, Just ty)  ->
+          let bits = getBits (fromInteger $ getWidth ty) r in
+            ps { outDeg = outDeg ps + length bits,
+                 outVals = outVals ps ++ bits }
+
+  put outer
+  return $ grind ps'
+  where getBits n val = case val of
+          VBool b  -> [toSymbolic b]
+          VUInt ui -> unWrap $ setWidth (toSymbolic ui) n
+          VInt i   -> unWrap $ setWidth (toSymbolic i) n
+          _        -> error "Unexpected"
+        getWidth ty = case ty of
+          TBool           -> 1
+          TBit            -> 1
+          TCReg j         -> j
+          TUInt (Just j)  -> j
+          TInt (Just j)   -> j
+          TAngle (Just j) -> j
+          _               -> error "Unexpected"
 
 {-----------------------------
  Casting & data operations
@@ -870,8 +974,9 @@ evalExpr p expr = case expr of
     binding <- searchBinding id
     args'   <- mapM (evalExpr p) args
     case binding of
-      VProc _ Nothing _ (Just summary) -> error "unimplemented"
-      VProc params _ body Nothing      -> do
+      VProc params returns  _ (Just summary) -> do
+        applySummary p params args' returns summary
+      VProc params _ body Nothing           -> do
         openProcScope
         declareParams params args'
         ret <- simStmt p body
@@ -1039,16 +1144,16 @@ simDecl decl = case decl of
   DDef did dparams dreturns dbody -> do
     dreturns' <- mapM evalType dreturns
     dparams'  <- traverse (\(a, x) -> (,) a <$> evalType x) dparams
-    declare True did (VProc dparams' dreturns' dbody Nothing)
-
-  DGate gid [] gqargs gbody -> do
-    let val = VProc (zip gqargs $ repeat TQBit) Nothing gbody Nothing
-    summary <- compileGate [] [] (zip gqargs $ repeat TQBit) gbody
-    declare True gid val
+    summary   <- case all (isSymbolic . snd) dparams' of
+      True  -> Just <$> compileDef dparams' dbody dreturns'
+      False -> return Nothing
+    declare True did (VProc dparams' dreturns' dbody summary)
 
   DGate gid gparams gqargs gbody -> do
     let params = zip gparams (repeat $ TFloat Nothing) ++ zip gqargs (repeat TQBit)
-    declare True gid (VProc params Nothing gbody Nothing)
+    summary  <- case null gparams of
+      True -> Just <$> compileGate [] [] (zip gqargs $ repeat TQBit) gbody
+    declare True gid (VProc params Nothing gbody summary)
 
   DExtern _ _ _ -> error "TODO"
 
@@ -1339,8 +1444,11 @@ simAnnotated p annots stmt = case (annots, stmt) of
     -- Run in a temporary environment
     outer <- get
     let local = outer { qheap = ket [] }
-    _ <- liftIO $ runStateT (checkDecl pre post refs decl) local
+    sum <- liftIO $ evalStateT (checkDecl pre post refs decl) local
     simDecl decl
+    case sum of
+      Just sum -> return () -- addSummary (declID decl) sum
+      Nothing  -> return ()
     return Nothing
   ([Assert a], SWhile _ cond body) -> error "unimplemented"
   ([Assert a], _) -> do
@@ -1352,21 +1460,23 @@ checkDecl :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              [Expr ElaboratedType] ->
              Decl ElaboratedType ->
-             Simulator ()
+             Simulator (Maybe (Pathsum DMod2))
 checkDecl pre post refs decl = case decl of
   DDef id params returns body -> do
     liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
     openProcScope
     mapM_ declareParam params
-    checkStmt pre post refs body
+    sum <- checkStmt pre post refs body
     closeProcScope
+    return sum
   DGate id [] args body -> do
     liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
     openProcScope
     mapM_ declareParam $ zip args (repeat TQBit)
-    checkStmt pre post refs body
+    sum <- checkStmt pre post refs body
     closeProcScope
-  _ -> return ()
+    return sum
+  _ -> return Nothing
   where declareParam (id, typ) = do
           typ <- evalType typ
           val <- initializeVar id typ
@@ -1377,7 +1487,7 @@ checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              [Expr ElaboratedType] ->
              Stmt ElaboratedType ->
-             Simulator ()
+             Simulator (Maybe (Pathsum DMod2))
 checkStmt pre post refs stmt = do
   start <- liftIO $ getCPUTime
 
@@ -1389,6 +1499,7 @@ checkStmt pre post refs stmt = do
   -- Hack for backwards compatibility
   --mapM updateCState pre
 
+  liftIO $ putStrLn $ "Initial env"
   env <- get
   liftIO $ printEnv' env
 
@@ -1397,6 +1508,15 @@ checkStmt pre post refs stmt = do
   refinements' <- primeGhosts refinements
   let guard = refinements <> refinements'
 
+  -- Apply refinments
+  modify $ \env -> env { qheap = guard <> qheap env }
+  simplifyEnv
+
+  liftIO $ putStrLn $ "Refined env"
+  env <- get
+  liftIO $ printEnv' env
+
+  prePS <- gets qheap
   -- Simulate the body
   ret <- simStmt 1 stmt
   case ret of
@@ -1417,7 +1537,7 @@ checkStmt pre post refs stmt = do
 -}
 
   -- Apply classical refinements to both final state and post condition
-  let postPS'     = grind $ guard <> postPS
+  let postPS'     = grind $ postPS
   let postSpecPS' = grind $ guard <> postSpecPS
   middle <- liftIO $ getCPUTime
 
@@ -1431,10 +1551,13 @@ checkStmt pre post refs stmt = do
       end <- liftIO $ getCPUTime
       liftIO $ putStrLn $ "  Success (" ++
                           (format start middle end count) ++ ")"
+      postPS <- grind <$> generatePost (snd $ unzip q) []
+      return $ Just $ grind $ postPS <> (dagger prePS)
     False -> do
       end <- liftIO $ getCPUTime
       liftIO $ putStrLn $ "  Failed (" ++
                           (format start middle end count) ++ ")"
+      return Nothing
 
   where evalPre (ap,expr) = case isQuantum (typeof $ head ap) of
           False -> do

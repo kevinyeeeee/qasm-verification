@@ -207,6 +207,18 @@ isIndexable typ = case typ of
   TAngle _      -> True
   _             -> False
 
+-- | Classifies types as comparable
+isSymbolic :: TypeExpr' a -> Bool
+isSymbolic typeexpr = case typeexpr of
+  TBit          -> True
+  TCReg i       -> True
+  TBool         -> True
+  TUInt  _      -> True
+  TInt   _      -> True
+  TQReg _       -> True
+  TQBit         -> True
+  _             -> False
+
 -- | Access paths. Either a variable or an index into a register/bit array
 data AccessPath a = AVar a ID
                   | AIndex a ID (Expr a)
@@ -326,6 +338,7 @@ declID :: Decl a -> ID
 declID decl = case decl of
   (DVar id _ _ _) -> id
   (DDef id _ _ _) -> id
+  (DGate id _ _ _) -> id
   (DExtern id _ _) -> id
   (DAlias id _) -> id
   (DIO _ id _) -> id
