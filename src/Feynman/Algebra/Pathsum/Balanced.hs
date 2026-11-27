@@ -757,6 +757,11 @@ unbind xs (Pathsum a b c d e f) = Pathsum a (b - length xs) c d e' f' where
 open :: (Eq g, Abelian g) => Pathsum g -> Pathsum g
 open sop = unbind [0..(inDeg sop) - 1] sop
 
+-- | Substitute a free variable with a symbolic Boolean expression throughout
+substFree :: (Eq g, Abelian g) => String -> SBool Var -> Pathsum g -> Pathsum g
+substFree v val ps = ps { phasePoly = subst (FVar v) val (phasePoly ps),
+                          outVals   = map (subst (FVar v) val) (outVals ps) }
+
 -- | Substitute a monomial with a symbolic Boolean expression throughout
 --
 --   This is generally not a very safe thing to do. Convenience for certain
@@ -1090,6 +1095,16 @@ matchHHInternal sop = do
     PVar _ -> return (v, v', p')
     _      -> mzero
 
+-- | Instances of the HH rule with free substitutions
+matchHHFree :: (Eq g, Periodic g) => Pathsum g -> [(Var, Var, SBool Var)]
+matchHHFree sop = do
+  (v, p)   <- matchHH sop
+  (v', p') <- take 1 $ solveForX p
+  let sop' = sop { phasePoly = lift (ofVar v * p) + phasePoly sop }
+  case v' of
+    FVar s | s `elem` freeVars sop' -> return (v, v', p')
+    _                               -> mzero
+
 -- | Solvable instance of the HH rule where \(f = 1 \oplus \prod_{x\in X} x\)
 matchHHProduct :: (Eq g, Periodic g) => Pathsum g -> [(Var, [Var])]
 matchHHProduct sop = do
@@ -1175,6 +1190,10 @@ pattern HHLinear v v' p <- (matchHHLinear -> (v, v', p):_)
 pattern HHInternal :: (Eq g, Periodic g) => Var -> Var -> SBool Var -> Pathsum g
 pattern HHInternal v v' p <- (matchHHInternal -> (v, v', p):_)
 
+-- | Pattern synonym for free HH instances
+pattern HHFree :: (Eq g, Periodic g) => Var -> Var -> SBool Var -> Pathsum g
+pattern HHFree v v' p <- (matchHHFree -> (v, v', p):_)
+
 -- | Pattern synonym for HH instances where the polynomial is a product
 pattern HHProduct :: (Eq g, Periodic g) => Var -> [Var] -> Pathsum g
 pattern HHProduct v vs <- (matchHHProduct -> (v, vs):_)
@@ -1223,6 +1242,13 @@ applyHHSolved (PVar i) v p (Pathsum a b c d e f) = Pathsum a b c (d-1) e' f'
           | j > i     = PVar $ j - 1
           | otherwise = PVar $ j
         varShift v = v
+
+-- | Apply a free HH rule. Does not check if the instance is valid
+applyHHFree :: (Eq g, Abelian g) => Var -> Var -> SBool Var -> Pathsum g -> Pathsum g
+applyHHFree (PVar i) v p (Pathsum a b c d e f) = Pathsum a b c d (e' + pr) f'
+  where e' = subst v p . remVar (PVar i) $ e
+        pr = lift $ ofVar (PVar i) * (ofVar v + p)
+        f' = map (subst v p) f
 
 -- | Apply an HH product rule. Does not check if the instance is valid
 applyHHProduct :: (Eq g, Abelian g) => Var -> [Var] -> Pathsum g -> Pathsum g
@@ -1345,6 +1371,7 @@ grind sop = case sop of
   Omega y p      -> grind $ applyOmega y p sop
   HHLinear y z p -> grind $ applyHHSolved y z p sop
   HHSolved y z p -> grind $ applyHHSolved y z p sop
+  HHFree y z p   -> grind $ applyHHFree y z p sop
   Subproduct y   -> grind $ applySubproduct y sop
   _              -> sop
 
