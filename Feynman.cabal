@@ -14,6 +14,15 @@ category:            Quantum
 build-type:          Simple
 cabal-version:       1.24
 
+extra-source-files:  tests/symexec/programs/*.qasm,
+                     tests/symexec/README.md,
+                     tests/symexec/AUDIT.md,
+                     tests/symexec/RESULTS.txt,
+                     tests/symexec/CURRENT-RESULTS.txt,
+                     tests/symexec/QftDebug.hs,
+                     tests/symexec/QftDebugCheck.py,
+                     tests/symexec/QFT-DEBUG.md
+
 source-repository head
   type:              git
   location:          https://github.com/meamy/feynman
@@ -228,4 +237,15 @@ executable simqasm
                        mtl,
                        containers >= 0.6.3.1,
                        QuickCheck >= 2.8.2
+  default-language:    Haskell2010
+
+test-suite symexec-audit
+  type:                exitcode-stdio-1.0
+  main-is:             Main.hs
+  hs-source-dirs:      tests/symexec
+  build-depends:       Feynman,
+                       base,
+                       containers,
+                       directory,
+                       mtl
   default-language:    Haskell2010

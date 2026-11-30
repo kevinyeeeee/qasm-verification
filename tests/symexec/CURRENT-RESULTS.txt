@@ -1,0 +1,179 @@
+Final P1 retest, 2026-11-16. All covered P1 regressions pass.
+Historical initial baseline: RESULTS.txt.
+alias.qasm	CRASH TODO
+angle-add-wrap.qasm	WRONG result: expected float 0.0, got VFloat 6.283185307179586
+angle-bit-cast.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(661,14)-(664,90): Non-exhaustive patterns in case
+angle-identity-cast.qasm	PASS
+angle-scale.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 53 (\"\")) in a * b"]
+bell-feedforward.qasm	PASS
+bit-concatenation.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 2, isConstant = False, value = Nothing}): Expected type TCReg 4, got TCReg 2"]
+bit-guarded-concrete-high-index.qasm	PASS
+bit-index-comparison.qasm	PASS
+bit-index-condition.qasm	PASS
+bit-index-read.qasm	PASS
+bit-index-write.qasm	PASS
+bit-slice-read.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 4, isConstant = False, value = Nothing}): Expected type TCReg 2, got TCReg 4"]
+bit-slice-write.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 2, isConstant = True, value = Nothing}): Expected type TCReg 4, got TCReg 2"]
+bit-to-signed-high-bit.qasm	PASS
+bitwise-bitstring.qasm	PASS
+bitwise.qasm	PASS
+bool-to-signed-symbolic.qasm	PASS
+bool-to-signed.qasm	PASS
+break.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(969,18)-(1037,65): Non-exhaustive patterns in case
+broadcast.qasm	PASS
+builtin-u.qasm	FRONTEND exception: src/Feynman/Frontend/OpenQASM3/TypeCheck.hs:(521,58)-(530,86): Non-exhaustive patterns in lambda
+cast-negative-bit-register-use.qasm	PASS
+ch-involution.qasm	PASS
+comparisons.qasm	PASS
+complex-arithmetic.qasm	FRONTEND typecheck: [Err "Cannot convert TFloat Nothing to TCmplx Nothing",Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing",Err "Cannot convert TFloat Nothing to TCmplx Nothing",Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing"]
+complex-identity-cast.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing",Err "Type error at (line 3, col Just 59 (\"\")): invalid cast"]
+concrete-if.qasm	PASS
+const-in-procedure.qasm	PASS
+constant-procedure-scope.qasm	PASS
+constant-shadow.qasm	PASS
+continue.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(969,18)-(1037,65): Non-exhaustive patterns in case
+control.qasm	PASS
+controlled-rz-phase.qasm	PASS
+controlled-rz-relative-phase.qasm	PASS
+controlled-y-relative-phase.qasm	PASS
+corner-assign-concrete-to-symbolic-wide.qasm	PASS
+corner-assign-symbolic-bool.qasm	PASS
+corner-assign-symbolic-to-concrete-wide.qasm	PASS
+corner-bit-clear-symbolic.qasm	PASS
+corner-bit-whole-concrete-to-symbolic.qasm	PASS
+corner-bit-write-concrete-register.qasm	PASS
+corner-bit-write-endpoints.qasm	PASS
+corner-branch-clear-high-bit.qasm	PASS
+corner-branch-dead-nested-assignment.qasm	PASS
+corner-branch-high-bit.qasm	PASS
+corner-branch-index-high-bit.qasm	PASS
+corner-cast-bool-wide.qasm	PASS
+corner-cast-negative-bit-pattern.qasm	PASS
+corner-cast-roundtrip-concrete.qasm	PASS
+corner-cast-roundtrip-symbolic.qasm	PASS
+corner-controlled-rx-eigenstate.qasm	PASS
+corner-controlled-rx-full-turn.qasm	PASS
+corner-controlled-ry-eigenstate.qasm	PASS
+corner-controlled-ry-full-turn.qasm	PASS
+corner-controlled-rz-full-turn.qasm	PASS
+corner-double-control-rx-phase.qasm	PASS
+corner-heap-inactive-frame.qasm	PASS
+corner-mixed-borrow-after-widening.qasm	PASS
+corner-mixed-division-large-divisor.qasm	PASS
+corner-mixed-multiply-wrap.qasm	PASS
+corner-mixed-negative-sign-extension.qasm	PASS
+corner-mixed-remainder-large-divisor.qasm	PASS
+corner-mixed-subtract-zero.qasm	PASS
+corner-rx-negative-quarter-phase.qasm	PASS
+corner-rx-quarter-phase.qasm	PASS
+corner-ry-half-turn.qasm	PASS
+corner-ry-negative-quarter.qasm	PASS
+corner-scope-constant-block.qasm	PASS
+corner-scope-nested-call-constant.qasm	PASS
+corner-scope-parameter-after-call.qasm	PASS
+corner-scope-repeated-call.qasm	PASS
+corner-signed-minimum-concrete.qasm	PASS
+corner-signed-minimum-symbolic.qasm	PASS
+cx-involution.qasm	PASS
+cy-involution.qasm	PASS
+cz-involution.qasm	PASS
+end.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(969,18)-(1037,65): Non-exhaustive patterns in case
+float-arithmetic.qasm	PASS
+float-math.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 39 (\"\")): procedure type expected",Err "Type error at (line 3, col Just 47 (\"\")): procedure type expected",Err "Type error at (line 3, col Just 39 (\"\")) in sqrt(a) + floor(1.75)",Err "Type error at (line 3, col Just 59 (\"\")): procedure type expected",Err "Type error at (line 3, col Just 39 (\"\")) in sqrt(a) + floor(1.75) + ceiling(1.25)",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TFloat (Just 64), got TUnit"]
+float-to-int.qasm	PASS
+float32-precision.qasm	WRONG result: expected float 16777216.0, got VFloat 1.6777217e7
+for-descending.qasm	PASS
+for-range.qasm	PASS
+for-set.qasm	PASS
+gate-broadcast.qasm	CRASH Unimplemented
+gate-controlled.qasm	CRASH Unimplemented
+gate-declaration.qasm	CRASH Unimplemented
+gate-empty.qasm	CRASH Unimplemented
+gate-nested.qasm	CRASH Unimplemented
+gate-parameter.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TAngle Nothing, isConstant = False, value = Nothing}): Expected type TFloat Nothing, got TAngle Nothing"]
+gate-unused.qasm	PASS
+global-phase.qasm	PASS
+heap-invariant.qasm	PASS
+identity-standard.qasm	FRONTEND exception: src/Feynman/Frontend/OpenQASM3/TypeCheck.hs:(521,58)-(530,86): Non-exhaustive patterns in lambda
+inequality.qasm	PASS
+input-symbolic-identity.qasm	PASS
+integer-arithmetic.qasm	PASS
+integer-power.qasm	PASS
+inverse.qasm	PASS
+large-integer-exact.qasm	PASS
+large-range-index.qasm	PASS
+left-shift-concrete.qasm	PASS
+logical-and.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 46 (\"\")) in a && b"]
+logical-not.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 31 (\"\")) in !a"]
+logical-or.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 46 (\"\")) in a || b"]
+mixed-arithmetic-add-multiply.qasm	PASS
+mixed-arithmetic-borrow-chain.qasm	PASS
+mixed-arithmetic-concrete-wide-minus-symbolic-narrow.qasm	PASS
+mixed-arithmetic-signed-extension.qasm	PASS
+mixed-arithmetic-symbolic-both-widths.qasm	PASS
+mixed-arithmetic-symbolic-narrow-minus-concrete-wide.qasm	PASS
+mixed-arithmetic-symbolic-wide-minus-concrete-narrow.qasm	PASS
+mixed-arithmetic-zero-minus-symbolic-narrow.qasm	PASS
+negative-control.qasm	PASS
+phase-p.qasm	CRASH Fatal: no binding found for "p"
+popcount.qasm	PASS
+power-fractional.qasm	CRASH Prelude.!!: negative index
+power-negative.qasm	CRASH Prelude.!!: negative index
+power-two.qasm	PASS
+power-zero.qasm	CRASH Prelude.!!: negative index
+repeated-measurement.qasm	PASS
+reset-index.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(969,18)-(1037,65): Non-exhaustive patterns in case
+reset-measure.qasm	PASS
+right-shift-bitstring.qasm	PASS
+right-shift-concrete.qasm	PASS
+rotate-concrete.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 35 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TUInt (Just 8), got TUnit"]
+rotate-right.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 40 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TCReg 8, got TUnit"]
+rotate-width.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 35 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TCReg 3, got TUnit"]
+rotation-rx.qasm	PASS
+rotation-ry-sign.qasm	PASS
+rotation-rz-phase.qasm	PASS
+scope-shadow.qasm	PASS
+signed-comparison-boundaries.qasm	PASS
+signed-division.qasm	PASS
+signed-minimum-division.qasm	PASS
+signed-minimum-remainder.qasm	PASS
+signed-remainder.qasm	PASS
+signed-symbolic-division.qasm	PASS
+signed-symbolic-remainder.qasm	PASS
+signed-to-bit-register.qasm	PASS
+signed-unsigned-roundtrip-bitstring.qasm	PASS
+signed-unsigned-roundtrip.qasm	PASS
+single-qubit-inverses.qasm	PASS
+subroutine-copy.qasm	PASS
+subroutine-early-return.qasm	WRONG result: expected bool false, got VBool (Right 1)
+subroutine-nested-return.qasm	WRONG result: expected integer 4, got VUnit
+subroutine-qubits.qasm	PASS
+subroutine-return-conversion.qasm	WRONG result: expected float 1.0, got VUnit
+subroutine-return.qasm	WRONG result: expected integer 5, got VUnit
+swap-involution.qasm	PASS
+symbolic-branch-gates.qasm	PASS
+symbolic-float-conversion.qasm	CRASH Runtime conversion from symbolic to non-symbolic value
+symbolic-if-assignment.qasm	PASS
+symbolic-if-declaration.qasm	CRASH invalid stmt in symbolic branch
+symbolic-left-shift.qasm	PASS
+symbolic-local-only.qasm	CRASH invalid stmt in symbolic branch
+symbolic-power.qasm	PASS
+symbolic-right-shift-large.qasm	PASS
+symbolic-signed-comparison.qasm	PASS
+symbolic-unsigned-division.qasm	PASS
+symbolic-unsigned-remainder.qasm	PASS
+symbolic-unsigned-subtract.qasm	PASS
+timing-box.qasm	PASS
+toffoli.qasm	PASS
+trigonometry.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 20 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TFloat (Just 64), got TUnit"]
+two-qubit-involutions.qasm	PASS
+unsigned-comparison-boundaries.qasm	PASS
+unsigned-complement.qasm	PASS
+unsigned-negation-bitstring.qasm	PASS
+unsigned-negation.qasm	PASS
+unsigned-underflow.qasm	PASS
+unsigned-wide-comparison.qasm	PASS
+unsigned-wrap-bitstring.qasm	PASS
+unsigned-wrap.qasm	PASS
+while.qasm	CRASH While loops currently unsupported
+PASS=134 WRONG=6 CRASH=19 FRONTEND=17 TIMEOUT=0

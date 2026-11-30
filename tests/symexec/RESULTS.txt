@@ -1,0 +1,129 @@
+alias.qasm	CRASH TODO
+angle-add-wrap.qasm	WRONG result: expected float 0.0, got VFloat 6.283185307179586
+angle-bit-cast.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(606,14)-(609,90): Non-exhaustive patterns in case
+angle-identity-cast.qasm	PASS
+angle-scale.qasm	FRONTEND typecheck: [Err "EVar (EType {ty = TAngle (Just 8), isConstant = False, value = Nothing}) \"a\": TAngle (Just 8)",Err "EVar (EType {ty = TUInt (Just 8), isConstant = False, value = Nothing}) \"b\": TUInt (Just 8)",Err "Type error at (line 3, col Just 53 (\"\")) in a * b"]
+bell-feedforward.qasm	CRASH ApplyOn: Can't apply operator on a smaller space
+bit-concatenation.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 2, isConstant = False, value = Nothing}): Expected type TCReg 4, got TCReg 2"]
+bit-index-comparison.qasm	FRONTEND typecheck: [Err "EIndex (EType {ty = TBool, isConstant = False, value = Nothing}) (EVar (EType {ty = TCReg 4, isConstant = False, value = Nothing}) \"bits\") (EInt (EType {ty = TInt Nothing, isConstant = True, value = Just 0}) 0): TBool",Err "EVar (EType {ty = TBit, isConstant = False, value = Nothing}) \"one\": TBit",Err "Type error at (line 5, col Just 15 (\"\")) in bits[0] == one"]
+bit-index-condition.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(919,5)-(923,31): Non-exhaustive patterns in case
+bit-index-read.qasm	PASS
+bit-index-write.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(451,1)-(466,35): Non-exhaustive patterns in function assignL
+bit-slice-read.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 4, isConstant = False, value = Nothing}): Expected type TCReg 2, got TCReg 4"]
+bit-slice-write.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCReg 2, isConstant = True, value = Nothing}): Expected type TCReg 4, got TCReg 2"]
+bit-to-signed-high-bit.qasm	PASS
+bitwise-bitstring.qasm	PASS
+bitwise.qasm	PASS
+bool-to-signed-symbolic.qasm	WRONG result: expected integer 1, got VInt (Right (SBits {unWrap = [1,1,1,1,1,1,1,1]}))
+bool-to-signed.qasm	PASS
+break.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(903,18)-(971,65): Non-exhaustive patterns in case
+broadcast.qasm	CRASH ApplyOn: Can't apply operator on a smaller space
+builtin-u.qasm	FRONTEND exception: src/Feynman/Frontend/OpenQASM3/TypeCheck.hs:(516,58)-(525,86): Non-exhaustive patterns in lambda
+ch-involution.qasm	PASS
+comparisons.qasm	PASS
+complex-arithmetic.qasm	FRONTEND typecheck: [Err "Cannot convert TFloat Nothing to TCmplx Nothing",Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing",Err "Cannot convert TFloat Nothing to TCmplx Nothing",Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing"]
+complex-identity-cast.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TCmplx Nothing, isConstant = True, value = Nothing}): Expected type TCmplx (Just 64), got TCmplx Nothing",Err "Type error at (line 3, col Just 59 (\"\")): invalid cast"]
+concrete-if.qasm	PASS
+const-in-procedure.qasm	PASS
+constant-procedure-scope.qasm	WRONG result: expected integer 1, got VInt (Left 2)
+constant-shadow.qasm	WRONG result: expected integer 2, got VInt (Left 1)
+continue.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(903,18)-(971,65): Non-exhaustive patterns in case
+control.qasm	CRASH ApplyOn: Index list not equal to in degree
+controlled-rz-phase.qasm	PASS
+controlled-rz-relative-phase.qasm	WRONG result: expected bool false, got VBool (Right y₂)
+controlled-y-relative-phase.qasm	WRONG result: expected bool false, got VBool (Right 1)
+cx-involution.qasm	PASS
+cy-involution.qasm	PASS
+cz-involution.qasm	PASS
+end.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(903,18)-(971,65): Non-exhaustive patterns in case
+float-arithmetic.qasm	PASS
+float-math.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 39 (\"\")): procedure type expected",Err "Type error at (line 3, col Just 47 (\"\")): procedure type expected",Err "ECall (EType {ty = TUnit, isConstant = False, value = Nothing}) \"sqrt\" [EVar (EType {ty = TFloat (Just 64), isConstant = False, value = Nothing}) \"a\"]: TUnit",Err "ECall (EType {ty = TUnit, isConstant = False, value = Nothing}) \"floor\" [EFloat (EType {ty = TFloat Nothing, isConstant = True, value = Nothing}) 1.75]: TUnit",Err "Type error at (line 3, col Just 39 (\"\")) in sqrt(a) + floor(1.75)",Err "Type error at (line 3, col Just 59 (\"\")): procedure type expected",Err "EBOp (EType {ty = TUnit, isConstant = False, value = Nothing}) (ECall (EType {ty = TUnit, isConstant = False, value = Nothing}) \"sqrt\" [EVar (EType {ty = TFloat (Just 64), isConstant = False, value = Nothing}) \"a\"]) PlusOp (ECall (EType {ty = TUnit, isConstant = False, value = Nothing}) \"floor\" [EFloat (EType {ty = TFloat Nothing, isConstant = True, value = Nothing}) 1.75]): TUnit",Err "ECall (EType {ty = TUnit, isConstant = False, value = Nothing}) \"ceiling\" [EFloat (EType {ty = TFloat Nothing, isConstant = True, value = Nothing}) 1.25]: TUnit",Err "Type error at (line 3, col Just 39 (\"\")) in sqrt(a) + floor(1.75) + ceiling(1.25)",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TFloat (Just 64), got TUnit"]
+float-to-int.qasm	PASS
+float32-precision.qasm	WRONG result: expected float 16777216.0, got VFloat 1.6777217e7
+for-descending.qasm	PASS
+for-range.qasm	PASS
+for-set.qasm	PASS
+gate-broadcast.qasm	CRASH Unimplemented
+gate-controlled.qasm	CRASH Unimplemented
+gate-declaration.qasm	CRASH Unimplemented
+gate-empty.qasm	CRASH Unimplemented
+gate-nested.qasm	CRASH Unimplemented
+gate-parameter.qasm	FRONTEND typecheck: [Err "Type error at (EType {ty = TAngle Nothing, isConstant = False, value = Nothing}): Expected type TFloat Nothing, got TAngle Nothing"]
+gate-unused.qasm	PASS
+global-phase.qasm	PASS
+heap-invariant.qasm	WRONG heap dimension disagrees with output count
+identity-standard.qasm	FRONTEND exception: src/Feynman/Frontend/OpenQASM3/TypeCheck.hs:(516,58)-(525,86): Non-exhaustive patterns in lambda
+inequality.qasm	CRASH Bad operands to binary operator
+input-symbolic-identity.qasm	PASS
+integer-arithmetic.qasm	PASS
+integer-power.qasm	PASS
+inverse.qasm	PASS
+large-integer-exact.qasm	PASS
+large-range-index.qasm	WRONG result: expected integer 1, got VInt (Left 0)
+left-shift-concrete.qasm	WRONG result: expected integer 0, got VUInt (Left 256)
+logical-and.qasm	FRONTEND typecheck: [Err "EVar (EType {ty = TBool, isConstant = False, value = Nothing}) \"a\": TBool",Err "EVar (EType {ty = TBool, isConstant = False, value = Nothing}) \"b\": TBool",Err "Type error at (line 3, col Just 46 (\"\")) in a && b"]
+logical-not.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 31 (\"\")) in !a"]
+logical-or.qasm	FRONTEND typecheck: [Err "EVar (EType {ty = TBool, isConstant = False, value = Nothing}) \"a\": TBool",Err "EVar (EType {ty = TBool, isConstant = False, value = Nothing}) \"b\": TBool",Err "Type error at (line 3, col Just 46 (\"\")) in a || b"]
+negative-control.qasm	CRASH ApplyOn: Index list not equal to in degree
+phase-p.qasm	CRASH Fatal: no binding found for "p"
+popcount.qasm	PASS
+power-fractional.qasm	CRASH Prelude.!!: negative index
+power-negative.qasm	CRASH Casting negative value to unsigned integer
+power-two.qasm	PASS
+power-zero.qasm	CRASH Prelude.!!: negative index
+repeated-measurement.qasm	CRASH ApplyOn: Can't apply operator on a smaller space
+reset-index.qasm	CRASH src/Feynman/Frontend/OpenQASM3/SymExec.hs:(903,18)-(971,65): Non-exhaustive patterns in case
+reset-measure.qasm	PASS
+right-shift-bitstring.qasm	PASS
+right-shift-concrete.qasm	WRONG result: expected integer 32, got VUInt (Left 512)
+rotate-concrete.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 35 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TUInt (Just 8), got TUnit"]
+rotate-right.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 40 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TCReg 8, got TUnit"]
+rotate-width.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 35 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TCReg 3, got TUnit"]
+rotation-rx.qasm	PASS
+rotation-ry-sign.qasm	WRONG result: expected bool false, got VBool (Right 1)
+rotation-rz-phase.qasm	PASS
+scope-shadow.qasm	PASS
+signed-comparison-boundaries.qasm	PASS
+signed-division.qasm	PASS
+signed-minimum-division.qasm	PASS
+signed-minimum-remainder.qasm	PASS
+signed-remainder.qasm	PASS
+signed-symbolic-division.qasm	PASS
+signed-symbolic-remainder.qasm	PASS
+signed-to-bit-register.qasm	WRONG result: expected integer 255, got VUInt (Left (-1))
+signed-unsigned-roundtrip-bitstring.qasm	PASS
+signed-unsigned-roundtrip.qasm	CRASH Casting negative value to unsigned integer
+single-qubit-inverses.qasm	PASS
+subroutine-copy.qasm	PASS
+subroutine-early-return.qasm	WRONG result: expected bool false, got VBool (Right 1)
+subroutine-nested-return.qasm	WRONG result: expected integer 4, got VUnit
+subroutine-qubits.qasm	PASS
+subroutine-return-conversion.qasm	WRONG result: expected float 1.0, got VUnit
+subroutine-return.qasm	WRONG result: expected integer 5, got VUnit
+swap-involution.qasm	PASS
+symbolic-branch-gates.qasm	CRASH ApplyOn: Can't apply operator on a smaller space
+symbolic-float-conversion.qasm	CRASH Runtime conversion from symbolic to non-symbolic value
+symbolic-if-assignment.qasm	WRONG result: expected bool true, got VBool (Right 1 + y₁)
+symbolic-if-declaration.qasm	CRASH invalid stmt in symbolic branch
+symbolic-left-shift.qasm	PASS
+symbolic-local-only.qasm	CRASH invalid stmt in symbolic branch
+symbolic-power.qasm	PASS
+symbolic-right-shift-large.qasm	PASS
+symbolic-signed-comparison.qasm	PASS
+symbolic-unsigned-division.qasm	PASS
+symbolic-unsigned-remainder.qasm	PASS
+symbolic-unsigned-subtract.qasm	WRONG result: expected bool true, got VBool (Right 0)
+timing-box.qasm	PASS
+toffoli.qasm	PASS
+trigonometry.qasm	FRONTEND typecheck: [Err "Type error at (line 3, col Just 20 (\"\")): procedure type expected",Err "Type error at (EType {ty = TUnit, isConstant = False, value = Nothing}): Expected type TFloat (Just 64), got TUnit"]
+two-qubit-involutions.qasm	PASS
+unsigned-comparison-boundaries.qasm	PASS
+unsigned-complement.qasm	WRONG result: expected integer 240, got VUInt (Left (-16))
+unsigned-negation-bitstring.qasm	PASS
+unsigned-negation.qasm	WRONG result: expected integer 255, got VUInt (Left (-1))
+unsigned-underflow.qasm	WRONG result: expected integer 255, got VUInt (Left (-1))
+unsigned-wide-comparison.qasm	PASS
+unsigned-wrap-bitstring.qasm	PASS
+unsigned-wrap.qasm	WRONG result: expected integer 0, got VUInt (Left 256)
+while.qasm	CRASH While loops currently unsupported
+PASS=58 WRONG=23 CRASH=29 FRONTEND=18 TIMEOUT=0
