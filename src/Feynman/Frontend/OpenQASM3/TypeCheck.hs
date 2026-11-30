@@ -847,8 +847,15 @@ tcExpr expr0 = case expr0 of
     return $ Sum (getAnnotation expr) binds expr
 
   Tensor loc expr1 expr2 -> do
+    expected <- getConstraint
     expr1 <- withConstraint ConsTop $ tcExpr expr1
-    expr2 <- withConstraint ConsTop $ tcExpr expr2
+    -- Preserve the remaining register width when the left factor fixes the split.
+    let rightConstraint = case (expected, typeof expr1) of
+          (ConsQReg n, TQReg m) | n > m -> ConsQReg (n-m)
+          (ConsQReg n, TQBit) | n > 1 -> ConsQReg (n-1)
+          (ConsQReg n, TFloat _) -> ConsQReg n
+          _ -> ConsTop
+    expr2 <- withConstraint rightConstraint $ tcExpr expr2
     let ty = case (typeof expr1, typeof expr2) of
           (TQReg n , TQReg m) -> TQReg (n+m)
           (TQBit   , TQReg m) -> TQReg (m+1)

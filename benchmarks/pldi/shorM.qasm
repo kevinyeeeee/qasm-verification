@@ -1,4 +1,4 @@
-const uint n = 2;
+const uint n = 3;
 
 def majority(bool a, bool b, bool c) -> bool { 
   return (a&&b) ^ (a&&c) ^ (b&&c);
@@ -398,7 +398,7 @@ def shor(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] dummy, qubit[n] 
   iqft(B);
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, m) == 1) && (a < m) && ((order(m,a) % 2^n) == 0) && (a > 1)}, B ~> |0>, C ~> |0>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>, result ~> 0
+@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, m) == 1) && (a < m) && ((2^n % order(m,a)) == 0) && (a > 1)}, B ~> |0>, C ~> |0>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>, result ~> 0
 @post result ~> 0
 def checkShor(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] dummy, qubit[n] ANC1, qubit[n] ANC2, qubit[3] X, qubit carry, qubit[n] ANC3, uint[n] result) {
   shor(M,A,B,C,dummy,ANC1,ANC2,X,carry,ANC3);

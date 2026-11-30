@@ -856,7 +856,20 @@ channelize sop = tensor (conjugate sop) sop
 
 -- | Construct a controlled path sum
 controlled :: (Eq g, Abelian g, Dyadic g) => Pathsum g -> Pathsum g
-controlled sop = go $ rebalance sop where
+controlled sop@(Pathsum a b c d e f)
+  | a == 2*d =
+    let x       = ofVar $ IVar 0
+        shift   = shiftI 1
+        e'      = (lift x)*(renameMonotonic shift e)
+        f'      = [lift x] ++ (map g . zip [1..] . map (renameMonotonic shift) $ f)
+        g (i,y) = (ofVar $ IVar i) + x*((ofVar $ IVar i) + y)
+    in
+      Pathsum a (b+1) (c+1) d e' f'
+  | otherwise = controlledGeneral sop
+
+-- | Construct a controlled path sum
+controlledGeneral :: (Eq g, Abelian g, Dyadic g) => Pathsum g -> Pathsum g
+controlledGeneral sop = go $ rebalance sop where
   go (Pathsum a b c d e f) = Pathsum a (b+1) (c+1) d e' f' where
     shift   = shiftI 1
     x       = ofVar $ IVar 0

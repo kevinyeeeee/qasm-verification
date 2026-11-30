@@ -1248,12 +1248,10 @@ simDecl decl = case decl of
   DDef did dparams dreturns dbody -> do
     dreturns' <- mapM evalType dreturns
     dparams'  <- traverse (\(a, x) -> (,) a <$> evalType x) dparams
-    {-
-    summary   <- case all (isSymbolic . snd) dparams' of
-      True  -> Just <$> compileDef dparams' dbody dreturns'
-      False -> return Nothing
-    declare True did (VProc dparams' dreturns' dbody summary)
-    -}
+    --summary   <- case all (isSymbolic . snd) dparams' of
+    --  True  -> Just <$> compileDef dparams' dbody dreturns'
+    --  False -> return Nothing
+    --declare True did (VProc dparams' dreturns' dbody summary)
     declare True did (VProc dparams' dreturns' dbody Nothing)
 
   DGate gid gparams gqargs gbody -> do
