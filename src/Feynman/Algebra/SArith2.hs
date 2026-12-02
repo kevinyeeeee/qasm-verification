@@ -316,6 +316,14 @@ sPow' s t = foldr sMult' (makeSymbolic 1) powers where
   n          = getWidth s
   sMult' a b = setWidth (sMult a b) n
 
+-- | Modular exponentiation. Repeatedly truncates
+sModExp :: SignBit (SBits a v) v => SBits a v -> SBits a v -> SBits a v -> SBits a v
+sModExp s t z = foldr sMult' (makeSymbolic 1) powers where
+  n      = getWidth z
+  powers = map (\(s,t) -> ite t s (makeSymbolic 1)) $ zip squares (unWrap t)
+  squares = [setWidth (sMod s z) n] ++ [sMult' x x | x <- squares]
+  sMult' a b = setWidth (sMod (sMult a b) z) n
+
 -- | Singular reduction of an integer mod M. Useful for windowed
 --   modular arithmetic when you know i is in the range [0..k*M]
 --

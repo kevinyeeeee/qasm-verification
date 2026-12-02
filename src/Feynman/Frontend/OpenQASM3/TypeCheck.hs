@@ -821,6 +821,9 @@ tcExpr expr0 = case expr0 of
       TCReg n        -> return $ Ket (pureType (TQReg n)) expr
       TUInt (Just n) -> return $ Ket (pureType (TQReg n)) expr
       TInt _  -> case (c, value . getAnnotation $ expr) of
+        (ConsQReg 1, _) -> do
+          expr' <- coerce expr TBool
+          return $ Ket (pureType TQBit) expr'
         (ConsQReg n, _) -> do
           expr' <- coerce expr (TUInt (Just n))
           return $ Ket (pureType (TQReg n)) expr'

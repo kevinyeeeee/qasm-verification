@@ -137,6 +137,7 @@ asTypeExpr a typ = case typ of
 isNumeric :: TypeExpr' a -> Bool
 isNumeric typeexpr = case typeexpr of
   TBool         -> True
+  TBit          -> True
   TUInt  _      -> True
   TInt   _      -> True
   TFloat _      -> True

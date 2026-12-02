@@ -1,153 +1,151 @@
-const uint n = 3;
+const uint n = 4;
 
-def majority(bool a, bool b, bool c) -> bool { 
+def majority(bool a, bool b, bool c) -> bool {
   return (a&&b) ^ (a&&c) ^ (b&&c);
 }
 
-@pre  q ~>  |a:bit>     , r ~>  |b:bit>, s ~>  |c:bit>
-@post q ~>  |majority(a,b,c)>, r ~>  |a + b>, s ~>  |a + c>
-gate maj q, r, s {                 
+@pre q ~> |a:bit>, r ~> |b:bit>, s ~> |c:bit>
+@post q ~> |majority(a, b, c)>, r ~> |a + b>, s ~> |a + c>
+gate maj q, r, s {
   cx q, r;
-  cx q, s; 
-  ccx s, r, q;    
+  cx q, s;
+  ccx s, r, q;
 }
 
-//@pre    q ~>  |majority(a,b,c)>, r ~>  |a+b>, s ~>  |a+c>
-//@post   q ~>  |a>, r ~>  |a+b+c>, s ~>  |c>
-gate uma q, r, s {      
+gate uma q, r, s {
   ccx s, r, q;
-  cx q, s;      
+  cx q, s;
   cx s, r;
 }
 
-@pre  ctl ~> |c:bit>, A ~> |a:uint[n]>,     B ~> |b:uint[n]>
-@post ctl ~> |c>,     A ~> |c*b + (~c)*a>, B ~> |c*a + (~c)*b>
-def cSWAP(qubit ctl, qubit[n] A, qubit[n] B) {
-  for uint i in [0:n-1] { ctrl @ swap ctl, A[i], B[i]; }
+@pre ctl ~> |c:bit>, q ~> |a:uint[n]>, r ~> |b:uint[n]>
+@post ctl ~> |c>, q ~> |c*b + (~c)*a>, r ~> |c*a + (~c)*b>
+def cSWAP(qubit ctl, qubit[n] q, qubit[n] r) {
+  for uint i in [0:n-1] { ctrl @ swap ctl, q[i], r[i]; }
 }
 
-@pre    A ~> |a:uint[n]>, (B,C) ~> |b:uint[n+1]>, X ~> |0>
-@post   A ~> |a>        , (B,C) ~> |b+a>      , X ~> |0>
-def cc(qubit[n] A, qubit[n] B, qubit C, qubit X) {
-    maj A[0], B[0], X;                // Forward MAJ ripple
+@pre q ~> |a:uint[n]>, (r, carry) ~> |b:uint[n+1]>, anc ~> |0>
+@post q ~> |a>, (r, carry) ~> |b+a>, anc ~> |0>
+def cc(qubit[n] q, qubit[n] r, qubit carry, qubit anc) {
+    maj q[0], r[0], anc;                // Forward MAJ ripple
     for uint i in [1:n-1] {
-        maj A[i],B[i],A[i-1];
+        maj q[i],r[i],q[i-1];
     }
-    cx A[n-1], C;
+    cx q[n-1], carry;
     for uint t in [1:n-1] {           // Reverse UMA ripple
-        uma A[n - t], B[n - t], A[n - t - 1]; 
+        uma q[n - t], r[n - t], q[n - t - 1];
     }
-    uma A[0], B[0], X;
+    uma q[0], r[0], anc;
 }
 
-@pre    A ~> |a:uint[n]>, (B,C) ~> |b:uint[n+1]>, X ~> |0>
-@post   A ~> |a>        , (B,C) ~> |b-a>      , X ~> |0>
-def ccinv(qubit[n] A, qubit[n] B, qubit C, qubit X) {
-    inv @ uma A[0], B[0], X;
+@pre q ~> |a:uint[n]>, (r, carry) ~> |b:uint[n+1]>, anc ~> |0>
+@post q ~> |a>, (r, carry) ~> |b-a>, anc ~> |0>
+def ccinv(qubit[n] q, qubit[n] r, qubit carry, qubit anc) {
+    inv @ uma q[0], r[0], anc;
     for uint t in [1:n-1] {           // Reverse UMA ripple
-        inv @ uma A[t], B[t], A[t-1]; 
+        inv @ uma q[t], r[t], q[t-1];
     }
-    cx A[n-1], C;
+    cx q[n-1], carry;
     for uint i in [1:n-1] {
-        inv @ maj A[n-i],B[n-i],A[n-i-1];
+        inv @ maj q[n-i],r[n-i],q[n-i-1];
     }
 
-    inv @ maj A[0], B[0], X;                // Forward MAJ ripple
+    inv @ maj q[0], r[0], anc;                // Forward MAJ ripple
 }
 
-@pre   ctl ~> |c:bit>, S ~> a:uint[n], (B,C) ~> |b:uint[n+1]>, X ~> |0>, A ~> |0>
-@post  ctl ~> |c>,     S ~> a,         (B,C) ~> |b+c*a>      , X ~> |0>, A ~> |0>
-def cadd(qubit ctl, uint[n] S, qubit[n] B, qubit C, qubit X, qubit[n] A) {
+@pre ctl ~> |c:bit>, (q, carry) ~> |b:uint[n+1]>, anc ~> |0>, store ~> |0>
+@post ctl ~> |c>, (q, carry) ~> |b+c*a>, anc ~> |0>, store ~> |0>
+def cadd(qubit ctl, uint[n] a, qubit[n] q, qubit carry, qubit anc, qubit[n] store) {
     for uint j in [0:n-1] {
-      if (S[j] == 1) { cx ctl, A[j]; }
+      if (a[j] == 1) { cx ctl, store[j]; }
     }
-    
-    maj A[0], B[0], X;                // Forward MAJ ripple
+
+    maj store[0], q[0], anc;                // Forward MAJ ripple
     for uint i in [1:n-1] {
-        maj A[i],B[i],A[i-1];
+        maj store[i],q[i],store[i-1];
     }
-    cx A[n-1], C;
+    cx store[n-1], carry;
     for uint t in [1:n-1] {           // Reverse UMA ripple
-        uma A[n - t], B[n - t], A[n - t - 1]; 
+        uma store[n - t], q[n - t], store[n - t - 1];
     }
-    uma A[0], B[0], X;
+    uma store[0], q[0], anc;
 
     for uint k in [0:n-1] {
-      if (S[k] == 1) { cx ctl, A[k]; }
+      if (a[k] == 1) { cx ctl, store[k]; }
     }
 }
 
-@pre    ctl ~> |c:bit>, m ~> a:uint[n], (B, C) ~> |b:uint[n+1]>, X ~> |0>, A ~> |0>
-@post   ctl ~> |c>,     m ~> a,         (B, C) ~> |b - c*a>    , X ~> |0>, A ~> |0>
-def csub(qubit ctl, uint[n] m, qubit[n] B, qubit C, qubit X, qubit[n] A) {
+@pre ctl ~> |c:bit>, (q, carry) ~> |b:uint[n+1]>, anc ~> |0>, store ~> |0>
+@post ctl ~> |c>, (q, carry) ~> |b - c*a>, anc ~> |0>, store ~> |0>
+def csub(qubit ctl, uint[n] a, qubit[n] q, qubit carry, qubit anc, qubit[n] store) {
     for uint i in [0:n-1] {
-      if (m[i] == 1) { x A[i]; }
+      if (a[i] == 1) { x store[i]; }
     }
-    ccx ctl, A[0], B[0];
-    maj A[0], B[0], X;
+    ccx ctl, store[0], q[0];
+    maj store[0], q[0], anc;
     for uint i in [1:n-1] {
-      ccx ctl, A[i-1], B[i];
-      ccx ctl, A[i], B[i];
-      maj A[i], B[i], A[i-1];
+      ccx ctl, store[i-1], q[i];
+      ccx ctl, store[i], q[i];
+      maj store[i], q[i], store[i-1];
     }
-    ccx ctl, A[n-1], C;
-    for uint t in [1:n-1] {           // Reverse UMA ripple 
-        inv @ maj A[n - t], B[n - t], A[n - t - 1];
+    ccx ctl, store[n-1], carry;
+    for uint t in [1:n-1] {           // Reverse UMA ripple
+        inv @ maj store[n - t], q[n - t], store[n - t - 1];
     }
-    inv @ maj A[0], B[0], X;
+    inv @ maj store[0], q[0], anc;
     for uint i in [0:n-1] {
-      if (m[i] == 1) { x A[i]; }
+      if (a[i] == 1) { x store[i]; }
     }
-} 
-
-@pre    ctl ~> |c:bit>, m ~> a:uint[n], (B, C) ~> |b:uint[n+1]>, X ~> |0>, A ~> |0>
-@post   ctl ~> |c>, m ~> a, (B, C) ~> |b>, X ~> |0>, A ~> |0>
-def checkAddSub(qubit ctl, uint[n] m, qubit[n] B, qubit C, qubit X, qubit[n] A) {
-  cadd(ctl,m,B,C,X,A);
-  csub(ctl,m,B,C,X,A);
 }
 
-@pre    ctl ~> |c:bit>, m ~> a:uint[n], (B, C) ~> |b:uint[n+1]>, X ~> |0>, A ~> |0>
-@post   ctl ~> |c>, m ~> a, (B, C) ~> |b>, X ~> |0>, A ~> |0>
-def checkSubAdd(qubit ctl, uint[n] m, qubit[n] B, qubit C, qubit X, qubit[n] A) {
-  csub(ctl,m,B,C,X,A);
-  cadd(ctl,m,B,C,X,A);
+@pre ctl ~> |c:bit>, (q, carry) ~> |b:uint[n+1]>, anc ~> |0>, store ~> |0>
+@post ctl ~> |c>, (q, carry) ~> |b>, anc ~> |0>, store ~> |0>
+def checkAddSub(qubit ctl, uint[n] a, qubit[n] q, qubit carry, qubit anc, qubit[n] store) {
+  cadd(ctl,a,q,carry,anc,store);
+  csub(ctl,a,q,carry,anc,store);
 }
 
-@pre  m ~> a:uint[n], r ~> |b:uint[n]>, cmp ~> |c:bit>,        anc ~> |0>, anc2 ~> |0>
-@post m ~> a,         r ~> |b>,         cmp ~> |c + (a <= b)>, anc ~> |0>, anc2 ~> |0>
-def comparator_m(uint[n] m, qubit[n] r, qubit cmp, qubit anc, qubit[n] anc2) {
+@pre ctl ~> |c:bit>, (q, carry) ~> |b:uint[n+1]>, anc ~> |0>, store ~> |0>
+@post ctl ~> |c>, (q, carry) ~> |b>, anc ~> |0>, store ~> |0>
+def checkSubAdd(qubit ctl, uint[n] a, qubit[n] q, qubit carry, qubit anc, qubit[n] store) {
+  csub(ctl,a,q,carry,anc,store);
+  cadd(ctl,a,q,carry,anc,store);
+}
+
+@pre r ~> |b:uint[n]>, cmp ~> |c:bit>, anc ~> |0>, store ~> |0>
+@post r ~> |b>, cmp ~> |c + (M <= b)>, anc ~> |0>, store ~> |0>
+def comparator_m(uint[n] M, qubit[n] r, qubit cmp, qubit anc, qubit[n] store) {
 
   for uint i in [0:n-1] {
-    if (m[i] == 0) { x anc2[i]; }
-  } 
+    if (M[i] == 0) { x store[i]; }
+  }
   // Reverse addition to compute high order bit
   x anc;
-  maj anc2[0], r[0], anc;
+  maj store[0], r[0], anc;
   for uint i in [1:n-1] {
-    maj anc2[i], r[i], anc2[i-1];
+    maj store[i], r[i], store[i-1];
   }
   // Copy high-order bit
-  cx anc2[n-1],cmp;
+  cx store[n-1],cmp;
   // Uncompute
   for uint i in [1:n-1] {
-    inv @ maj anc2[n-i], r[n-i], anc2[n-i-1];
+    inv @ maj store[n-i], r[n-i], store[n-i-1];
   }
-  inv @ maj anc2[0], r[0], anc;
+  inv @ maj store[0], r[0], anc;
   x anc;
 
   for uint i in [0:n-1] {
-    if (m[i] == 0) { x anc2[i]; }
-  } 
+    if (M[i] == 0) { x store[i]; }
+  }
 }
 
-@pre  q ~> |a:uint[n]>, r ~> |b:uint[n]>, cmp ~> |c:bit>,       anc ~> |0>
-@post q ~> |a>,         r ~> |b>,         cmp ~> |c + (a < b)>, anc ~> |0>
+@pre q ~> |a:uint[n]>, r ~> |b:uint[n]>, cmp ~> |c:bit>, anc ~> |0>
+@post q ~> |a>, r ~> |b>, cmp ~> |c + (a < b)>, anc ~> |0>
 def ncomparator(qubit[n] q, qubit[n] r, qubit cmp, qubit anc) {
   // Complement q
   for uint i in [0:n-1] {
     x q[i];
-  } 
+  }
   // Reverse addition to compute high order bit
   maj q[0], r[0], anc;
   for uint i in [1:n-1] {
@@ -162,85 +160,83 @@ def ncomparator(qubit[n] q, qubit[n] r, qubit cmp, qubit anc) {
   inv @ maj q[0], r[0], anc;
   for uint i in [0:n-1] {
     x q[i];
-  } 
+  }
 }
 
-@pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0,0,0>, store ~> |0>
-@post m ~> M,                q ~> |a>,                r ~> |(a+b) % M>,        anc ~> |0,0,0>, store ~> |0>
-def addModM(uint[n] m, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
+@pre M > 1, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0, 0, 0>, store ~> |0>
+@post q ~> |a>, r ~> |(a+b) % M>, anc ~> |0, 0, 0>, store ~> |0>
+def addModM(uint[n] M, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
   // Add, putting carry bit in anc[2]
   cc(q,r,anc[2],anc[0]);
 
   // Compare, anc[0] <- [M <= (a+b mod N)]
-  comparator_m(m,r,anc[0],anc[1], store);
+  comparator_m(M,r,anc[0],anc[1], store);
 
   // anc[0] <- (carry XOR [M <= (a+b mod N)]), note that carry=1 => a+b mod N < M
   // so anc[0] <- (carry OR [M <= (a+b mod N)])
   cx anc[2], anc[0];
 
   // Controlled subtraction
-  csub(anc[0],m,r, anc[2],anc[1], store);
+  csub(anc[0],M,r, anc[2],anc[1], store);
 
   // Clear the comparison bit
   ncomparator(r,q,anc[0],anc[1]);
 }
 
-//@pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |(a + (b:uint[n]{b < M})) % M>, anc ~> |0,0,0>, store ~> |0>
-//@post m ~> M,                q ~> |a>,                r ~> |b>,      anc ~> |0,0,0>, store ~> |0>
-@pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0,0,0>, store ~> |0>
-@post m ~> M,                q ~> |a>,                r ~> |(b - a + M) % M>,      anc ~> |0,0,0>, store ~> |0>
-def subModM(uint[n] m, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
+@pre M > 1, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0, 0, 0>, store ~> |0>
+@post q ~> |a>, r ~> |(b - a + M) % M>, anc ~> |0, 0, 0>, store ~> |0>
+def subModM(uint[n] M, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
   // Clear the comparison bit
   ncomparator(r,q,anc[0],anc[1]);
 
   // Controlled subtraction
-  cadd(anc[0],m,r, anc[2],anc[1], store);
+  cadd(anc[0],M,r, anc[2],anc[1], store);
 
   // anc[0] <- (carry XOR [M <= (a+b mod N)]), note that carry=1 => a+b mod N < M
   // so anc[0] <- (carry OR [M <= (a+b mod N)])
   cx anc[2], anc[0];
 
   // Compare, anc[0] <- [M <= (a+b mod N)]
-  comparator_m(m,r,anc[0],anc[1], store);
+  comparator_m(M,r,anc[0],anc[1], store);
 
   // Add, putting carry bit in anc[2]
   ccinv(q,r,anc[2],anc[0]);
 }
 
-@pre  m ~> M:uint[n]{M > 1}, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0,0,0>, store ~> |0>
-@post  m ~> M, q ~> |a>, r ~> |b>, anc ~> |0,0,0>, store ~> |0>
-def checkAddSubModM(uint[n] m, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
-  addModM(m, q, r, anc, store);
-  subModM(m, q, r, anc, store);
+@pre M > 1, q ~> |a:uint[n]{a < M}>, r ~> |b:uint[n]{b < M}>, anc ~> |0, 0, 0>, store ~> |0>
+@post q ~> |a>, r ~> |b>, anc ~> |0, 0, 0>, store ~> |0>
+def checkAddSubModM(uint[n] M, qubit[n] q, qubit[n] r, qubit[3] anc, qubit[n] store) {
+  addModM(M, q, r, anc, store);
+  subModM(M, q, r, anc, store);
 }
 
-@pre  m ~> M:uint[n]{M > 1}, r ~> |b:uint[n]{b < M}>, carry ~> |0>, cmp ~> |0>         , anc ~> |0>, store ~> |0>
-@post m ~> M,                r ~> |(2*b) % M>,        carry ~> |0>, cmp ~> |(M <= 2*b)>, anc ~> |0>, store ~> |0>
-def shift(uint[n] m, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
+@pre M > 1, r ~> |b:uint[n]{b < M}>, carry ~> |0>, cmp ~> |0>, anc ~> |0>, store ~> |0>
+@post r ~> |(2*b) % M>, carry ~> |0>, cmp ~> |(M <= 2*b)>, anc ~> |0>, store ~> |0>
+def shift(uint[n] M, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
   swap r[n-1], carry;
   for uint i in [1:n-1] {
     swap r[n-i], r[n-i-1];
   }
-  comparator_m(m,r,cmp,anc, store);
+  comparator_m(M,r,cmp,anc, store);
   cx carry, cmp;
-  csub(cmp,m,r, carry,anc, store);
+  csub(cmp,M,r, carry,anc, store);
 }
 
-def unshift(uint[n] m, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
-  cadd(cmp, m, r, carry, anc, store);
+def unshift(uint[n] M, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
+  cadd(cmp, M, r, carry, anc, store);
   cx carry, cmp;
-  comparator_m(m,r,cmp,anc, store);
+  comparator_m(M,r,cmp,anc, store);
   for uint i in [1:n-1] {
     swap r[i], r[i-1];
   }
   swap r[n-1], carry;
 }
 
-@pre  m ~> M:uint[n]{M > 1}, r ~> |b:uint[n]{b < M}>, carry ~> |0>, cmp ~> |0>, anc ~> |0>, store ~> |0>
-@post m ~> M,                r ~> |b>,                carry ~> |0>, cmp ~> |0>, anc ~> |0>, store ~> |0>
-def checkUnshift(uint [n] m, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
-  shift(m, r, carry, cmp, anc, store);
-  unshift(m, r, carry, cmp, anc, store);
+@pre M > 1, r ~> |b:uint[n]{b < M}>, carry ~> |0>, cmp ~> |0>, anc ~> |0>, store ~> |0>
+@post r ~> |b>, carry ~> |0>, cmp ~> |0>, anc ~> |0>, store ~> |0>
+def checkUnshift(uint[n] M, qubit[n] r, qubit carry, qubit cmp, qubit anc, qubit[n] store) {
+  shift(M, r, carry, cmp, anc, store);
+  unshift(M, r, carry, cmp, anc, store);
 }
 
 def gcd(uint[n] a, uint[n] b) -> uint[n] {
@@ -260,9 +256,9 @@ def gcd(uint[n] a, uint[n] b) -> uint[n] {
   return ret;
 }
 
-def minv(uint[n] M, uint[n] a)-> uint[n] {
+def minv(uint[n] M, uint[n] a) -> uint[n] {
   uint[n] ret = 1;
-  for uint i in [1:2**n]{      
+  for uint i in [1:2**n]{
     if (i < M && ((a * i) % M) == 1){
       ret = i;
     }
@@ -270,16 +266,10 @@ def minv(uint[n] M, uint[n] a)-> uint[n] {
   return ret;
 }
 
-@pre  gcd(A, M) == 1, A > 0, A < M
+@pre gcd(a, M) == 1, a > 0, a < M
 @post ret ~> 1
-def checkNew(uint[n] M, uint[n] A) -> uint[n] {
-  return (A * minv(M, A)) % M;
-}
-
-@pre  M ~> m:uint[n], A ~> a:uint[n]{ (gcd(a, m) == 1) && (a > 0) && (a < m) }, B ~> b:uint[n]
-@post B ~> 1
-def check(uint[n] M, uint[n] A, uint[n] B) {
-  B = (A * minv(M, A)) % M;
+def checkInv(uint[n] M, uint[n] a) -> uint[n] {
+  return (a * minv(M, a)) % M;
 }
 
 def order(uint[n] M, uint[n] a) -> uint[n] {
@@ -296,117 +286,115 @@ def order(uint[n] M, uint[n] a) -> uint[n] {
   return ret;
 }
 
-@pre  M ~> m:uint[n]{m > 1}, A ~> a:uint[n], gcd(a, M) == 1, a > 1, ret ~> 1
+@pre M > 1, gcd(a, M) == 1, a > 1
 @post ret ~> 1
-def checkOrd(uint[n] M, uint[n] A, uint[n] ret) {
-  uint[n] tmp;
-  tmp = order(M, A);
-  ret = 1;
+def checkOrd(uint[n] M, uint[n] a) -> uint[n] {
+  uint[n] period = order(M, a);
+  uint[n] result = 1;
   for uint i in [1:2**n-1] {
-    if (uint[n](i) <= tmp) {
-    	ret = (ret * A) % M;
+    if (uint[n](i) <= period) {
+      result = (result * a) % M;
     }
   }
+  return result;
 }
 
-@pre  M > 1, A < M,  B ~> |b:uint[n] { b < M }>, C ~> |0>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-@post B ~> |b>, C ~> |(A*b) % M>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-def constOopMult(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit carry, qubit[n] cmps, qubit[3] X, qubit[n] ANC) {
+@pre M > 1, q ~> |b:uint[n] { b < M }>, r ~> |0>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+@post q ~> |b>, r ~> |(a*b) % M>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+def constOopMult(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit carry, qubit[n] cmps, qubit[3] anc, qubit[n] store) {
   for uint j in [0:n-1] {
-    if (A[j] == 1) {
-      addModM(M, B, C, X, ANC);
+    if (a[j] == 1) {
+      addModM(M, q, r, anc, store);
     }
-    shift(M, B, carry, cmps[j], X[0], ANC);
+    shift(M, q, carry, cmps[j], anc[0], store);
   }
 
   for uint k in [1:n] {
-    unshift(M, B, carry, cmps[n-k], X[0], ANC);
+    unshift(M, q, carry, cmps[n-k], anc[0], store);
   }
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, M) == 1) && (a < M) }, B ~> |b:uint[n] { b < M }>, C ~> |(a*b) % M>,         carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-@post M ~> m,                  A ~> a,                                         B ~> |b>,                   C ~> |0>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-def constUnMult(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit carry, qubit[n] cmps, qubit[3] X, qubit[n] ANC) {
+@pre M > 1, q ~> |b:uint[n] { b < M }>, r ~> |(a*b) % M>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+@post q ~> |b>, r ~> |0>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+def constUnMult(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit carry, qubit[n] cmps, qubit[3] anc, qubit[n] store) {
   for uint k in [1:n] {
-    shift(M, B, carry, cmps[k-1], X[0], ANC);
+    shift(M, q, carry, cmps[k-1], anc[0], store);
   }
 
   for uint j in [0:n-1] {
-    unshift(M, B, carry, cmps[n-1-j], X[0], ANC);
-    if (A[n-1-j] == 1) {
-      subModM(M, B, C, X, ANC);
+    unshift(M, q, carry, cmps[n-1-j], anc[0], store);
+    if (a[n-1-j] == 1) {
+      subModM(M, q, r, anc, store);
     }
   }
 
 }
 
-@pre  A ~> |a:uint[n]>, B ~> |b:uint[n]>
-@post A ~> |b>,         B ~> |a>
-def SWAP(qubit[n] A, qubit[n] B) {
-  for uint i in [0:n-1] { swap A[i], B[i]; }
+@pre q ~> |a:uint[n]>, r ~> |b:uint[n]>
+@post q ~> |b>, r ~> |a>
+def SWAP(qubit[n] q, qubit[n] r) {
+  for uint i in [0:n-1] { swap q[i], r[i]; }
 }
 
-//@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |0>,   X ~> |0>
-//@post                                B ~> |b*a>,       C ~> |0>,   X ~> |0>
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, M) == 1) && (a < M) }, B ~> |b:uint[n] { b < M }>, C ~> |0>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-@post M ~> m, A ~> a, B ~> |(a*b) % M>, C ~> |0>, carry ~> |0>, cmps ~> |0>, X ~> |0>, ANC ~> |0>
-def inPlaceMult(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit carry, qubit[n] cmps, qubit[3] X, qubit[n] ANC) {
-  constOopMult(M, A, B, C, carry, cmps, X, ANC);
-  SWAP(B, C);
-  constUnMult(M, minv(M, A), B, C, carry, cmps, X, ANC);
+@pre M > 1, (gcd(a, M) == 1) && (a < M), q ~> |b:uint[n] { b < M }>, r ~> |0>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+@post q ~> |(a*b) % M>, r ~> |0>, carry ~> |0>, cmps ~> |0>, anc ~> |0>, store ~> |0>
+def inPlaceMult(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit carry, qubit[n] cmps, qubit[3] anc, qubit[n] store) {
+  constOopMult(M, a, q, r, carry, cmps, anc, store);
+  SWAP(q, r);
+  constUnMult(M, minv(M, a), q, r, carry, cmps, anc, store);
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n]{ (gcd(m, a) == 1) && (a < m) }, ctl ~> |c:bit>, B ~> |b:uint[n]>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>
-@post M ~> m, A ~> a, ctl ~> |c>, B ~> |c*((b*a) % m) + (~c)*b>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>
-def cMult(uint[n] M, uint[n] A, qubit ctl, qubit[n] B, qubit[n] dummy, qubit[n] ANC1, qubit[n] ANC2, qubit[3] X, qubit carry, qubit[n] ANC3) {
+@pre M > 1, (gcd(a, M) == 1) && (a < M), ctl ~> |c:bit>, q ~> |b:uint[n] { b < M }>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+@post ctl ~> |c>, q ~> |c*((b*a) % M) + (~c)*b>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+def cMult(uint[n] M, uint[n] a, qubit ctl, qubit[n] q, qubit[n] dummy, qubit[n] work, qubit[n] cmps, qubit[3] anc, qubit carry, qubit[n] store) {
   x ctl;
-  cSWAP(ctl, B, dummy);
-  inPlaceMult(M, A, B, ANC1, carry, ANC2, X, ANC3);
-  cSWAP(ctl, B, dummy);
+  cSWAP(ctl, q, dummy);
+  inPlaceMult(M, a, q, work, carry, cmps, anc, store);
+  cSWAP(ctl, q, dummy);
   x ctl;
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n]{ gcd(m, a) == 1 }, B ~> |b:uint[n]>, C ~> |0>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>
-@post                                                            B ~> |b>, C ~> |(a^b) % m>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>
-def modExp(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] dummy, qubit[n] ANC1, qubit[n] ANC2, qubit[3] X, qubit carry, qubit[n] ANC3) {
-  x C[0];
+@pre M > 1, gcd(a, M) == 1, a < M, q ~> |b:uint[n]>, r ~> |0>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+@post q ~> |b>, r ~> |(a^b) % M>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+def modExp(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit[n] cmps, qubit[3] anc, qubit carry, qubit[n] store) {
+  // Keep the input base unchanged for the postcondition.
+  uint[n] power = a;
+  x r[0];
   for int i in [0:n-1] {
-    cMult(M, A, B[i], C, dummy, ANC1, ANC2, X, carry, ANC3);
-    A = (A * A) % M;
+    cMult(M, power, q[i], r, dummy, work, cmps, anc, carry, store);
+    power = (power * power) % M;
   }
 }
 
-@pre a ~> |q:uint[n]>
-@post a ~> sum{r:uint[n]}.exp(-2*q*r/(2^n))|r>
-def iqft(qubit[n] a) {
+@pre q ~> |x:uint[n]>
+@post q ~> sum{y:uint[n]}.exp(-2*x*y/(2^n))|y>
+def iqft(qubit[n] q) {
     for int i in [0:(n/2)-1] {
-      swap a[i], a[n-1-i];
+      swap q[i], q[n-1-i];
     }
     for int i in [0:n-1] {
-        h a[i];
+        h q[i];
         for int j in [i+1:n-1] {
-            crz(-2*pi/(2**(j-i+1))) a[i], a[j];
+            cp(-2*pi/(2**(j-i+1))) q[i], q[j];
         }
     }
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, m) == 1) && (a < m)}, B ~> |0>, C ~> |0>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>
-@post (B,C) ~> sum{b:uint[n]}.sum{c:uint[n]}.exp(-2*b*c/(2^n))|c,(a^b) % m>
-def shor(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] dummy, qubit[n] ANC1, qubit[n] ANC2, qubit[3] X, qubit carry, qubit[n] ANC3) {
-  h B;
-  modExp(M, A, B, C, dummy, ANC1, ANC2, X, carry, ANC3);
-  iqft(B);
+@pre M > 1, (gcd(a, M) == 1) && (a < M), q ~> |0>, r ~> |0>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+@post (q, r) ~> sum{b:uint[n]}.sum{c:uint[n]}.exp(-2*b*c/(2^n))|c, (a^b) % M>
+def shor(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit[n] cmps, qubit[3] anc, qubit carry, qubit[n] store) {
+  h q;
+  modExp(M, a, q, r, dummy, work, cmps, anc, carry, store);
+  iqft(q);
 }
 
-@pre  M ~> m:uint[n]{ m > 1 }, A ~> a:uint[n] { (gcd(a, m) == 1) && (a < m) && ((2^n % order(m,a)) == 0) && (a > 1)}, B ~> |0>, C ~> |0>, dummy ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>, carry ~> |0>, ANC3 ~> |0>, result ~> 0
-@post result ~> 0
-def checkShor(uint[n] M, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] dummy, qubit[n] ANC1, qubit[n] ANC2, qubit[3] X, qubit carry, qubit[n] ANC3, uint[n] result) {
-  shor(M,A,B,C,dummy,ANC1,ANC2,X,carry,ANC3);
+@pre M > 1, (gcd(a, M) == 1) && (a < M) && ((2^n % order(M, a)) == 0), q ~> |0>, r ~> |0>, dummy ~> |0>, work ~> |0>, cmps ~> |0>, anc ~> |0>, carry ~> |0>, store ~> |0>
+@post ret ~> 0
+def checkShor(uint[n] M, uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit[n] cmps, qubit[3] anc, qubit carry, qubit[n] store) -> uint[n] {
+  shor(M,a,q,r,dummy,work,cmps,anc,carry,store);
 
-  uint[n] res = 0;
-  res = measure C;
-  uint[n] tmp = 0;
-  tmp = measure B;
+  uint[n] residue = measure r;
+  uint[n] sample = measure q;
 
-  result = tmp % (2**n / order(M, A));
+  return sample % (2**n / order(M, a));
 }

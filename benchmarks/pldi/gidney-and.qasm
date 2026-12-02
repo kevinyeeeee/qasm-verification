@@ -1,26 +1,26 @@
-@pre  a ~> |q:bit>, b ~> |r:bit>, c ~> |0> + exp(1/4)|1>
-@post a ~> |q>,     b ~> |r>,     c ~> |q*r>
-gate and a, b, c {
-    cx a, c;
-    cx b, c;
-    cx c, a;
-    cx c, b;
-    tdg a;
-    tdg b;
-    t c;
-    cx c, a;
-    cx c, b;
-    h c;
-    s c;
+@pre q ~> |qval:bit>, r ~> |rval:bit>, target ~> |0> + exp(1/4)|1>
+@post q ~> |qval>, r ~> |rval>, target ~> |qval*rval>
+gate and q, r, target {
+    cx q, target;
+    cx r, target;
+    cx target, q;
+    cx target, r;
+    tdg q;
+    tdg r;
+    t target;
+    cx target, q;
+    cx target, r;
+    h target;
+    s target;
 }
 
-@pre    a   ~> |q:bit> ,  b   ~> |r:bit> ,    c   ~> |q*r>
-@post   a   ~> |q> ,      b   ~> |r> ,        c   ~> |0>
-def cg_tof_2 (qubit a, qubit b, qubit c) {
-    h c;
-    bit meas = measure c;
-    if (meas == 1){ 
-        cz a, b; 
-        x c;
+@pre q ~> |qval:bit>, r ~> |rval:bit>, target ~> |qval*rval>
+@post q ~> |qval>, r ~> |rval>, target ~> |0>
+def cg_tof_2 (qubit q, qubit r, qubit target) {
+    h target;
+    bit result = measure target;
+    if (result == 1){
+        cz q, r;
+        x target;
     }
 }

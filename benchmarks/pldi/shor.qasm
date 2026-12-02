@@ -2,172 +2,112 @@ OPENQASM 3.0;
 
 include "stdgates.inc";
 
-const uint n = 3;                   
+const uint n = 6;
 
-@pre    a ~>  |qa:bit>            , b ~>  |qb:bit>, c ~>  |qc:bit>
-@post   a ~>  |qa*qb+qa*qc+qb*qc> , b ~>  |qa+qb> , c ~>  |qa+qc>
-gate maj a, b, c {                  // In-place majority
-  cx a, b;
-  cx a, c; 
-  ccx c, b, a;                      // a=|x+(x+y)*(x+z)>
+@pre q ~> |qval:bit>, r ~> |rval:bit>, s ~> |tval:bit>
+@post q ~> |qval*rval+qval*tval+rval*tval>, r ~> |qval+rval>, s ~> |qval+tval>
+gate maj q, r, s {                  // In-place majority
+  cx q, r;
+  cx q, s;
+  ccx s, r, q;                      // q=|x+(x+y)*(x+z)>
 }
 
-//@pre    a ~>  |qa*qb+qa*qc+qb*qc> , b ~>  |qa+qb> , c ~>  |qa+qc>
-//@post   a ~>  |qa>                , b ~>  |qb>    , c ~>  |qc>
-gate unmaj a, b, c {                // Inverse of MAJ
-  ccx c, b, a;   
-  cx  a, c;
-  cx  a, b;
+gate uma q, r, s{                   // Unmajority and add (2-CNOT form)
+  ccx s, r, q;
+  cx q, s;
+  cx s, r;
 }
 
-//@pre    a ~>  |qa*qb+qa*qc+qb*qc> , b ~>  |qa+qb>     , c ~>  |qa+qc>
-//@post   a ~>  |qa>                , b ~>  |qa+qb+qc>  , c ~>  |qc>
-gate uma a, b, c{                   // Unmajority and add (2-CNOT form)
-  ccx c, b, a;
-  cx a, c;      
-  cx c, b;
-}
-
-@pre   A ~> |a:uint[n]>, B ~> |b:uint[n]>, C ~> |0>,   X ~> |0>
-@post  A ~> |a>,         B ~> |b>,         C ~> |a*b>, X ~> |0>
-def oopMult(qubit[n] A, qubit[n] B, qubit[n] C, qubit X) {
+@pre q ~> |a:uint[n]>, r ~> |b:uint[n]>, target ~> |0>, anc ~> |0>
+@post q ~> |a>, r ~> |b>, target ~> |a*b>, anc ~> |0>
+def oopMult(qubit[n] q, qubit[n] r, qubit[n] target, qubit anc) {
   for uint j in [0:n-2] {
-    // controlled add (B[j], A[0:n-j-1], C[j:n-1])
+    // controlled add (r[j], q[0:n-j-1], target[j:n-1])
     uint m = n - j;
 
-    maj A[0], C[j], X;                
+    maj q[0], target[j], anc;
     for uint i in [1:m-2] {
-      maj A[i],C[i+j],A[i-1];
+      maj q[i],target[i+j],q[i-1];
     }
-    ccx B[j], A[m-2], C[n-1];
-    ccx B[j], A[m-1], C[n-1];
-    for uint t in [2:m-1] {           
-      uint i = m - t; 
-      inv @ maj A[i], C[i+j], A[i-1]; 
-      ccx B[j], A[i-1], C[i+j];
-      ccx B[j], A[i], C[i+j];
+    ccx r[j], q[m-2], target[n-1];
+    ccx r[j], q[m-1], target[n-1];
+    for uint t in [2:m-1] {
+      uint i = m - t;
+      inv @ maj q[i], target[i+j], q[i-1];
+      ccx r[j], q[i-1], target[i+j];
+      ccx r[j], q[i], target[i+j];
     }
-    inv @ maj A[0], C[j], X; 
-    ccx B[j], A[0], C[j];
+    inv @ maj q[0], target[j], anc;
+    ccx r[j], q[0], target[j];
   }
 
-  ccx B[n-1], A[0], C[n-1];
+  ccx r[n-1], q[0], target[n-1];
 }
 
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |0>,   X ~> |0>
-@post  A ~> a,                       B ~> |b>,         C ~> |a*b>, X ~> |0>
-def constOopMult(uint[n] A, qubit[n] B, qubit[n] C, qubit X) {
+@pre a % 2 == 1, q ~> |b:uint[n]>, r ~> |0>, anc ~> |0>
+@post q ~> |b>, r ~> |a*b>, anc ~> |0>
+def constOopMult(uint[n] a, qubit[n] q, qubit[n] r, qubit anc) {
   for uint j in [0:n-2] {
     uint m = n - j;
-    if (A[j] == 1) {
-      maj B[0], C[j], X;                // Forward MAJ ripple
+    if (a[j] == 1) {
+      maj q[0], r[j], anc;                // Forward MAJ ripple
       for uint i in [1:m-2] {
-        maj B[i],C[i+j],B[i-1];
+        maj q[i],r[i+j],q[i-1];
       }
-      cx B[m-2], C[n-1];
-      cx B[m-1], C[n-1];
+      cx q[m-2], r[n-1];
+      cx q[m-1], r[n-1];
       for uint t in [2:m-1] {           // Reverse UMA ripple
-        uma B[m-t], C[m-t+j], B[m-t-1]; 
+        uma q[m-t], r[m-t+j], q[m-t-1];
       }
-      uma B[0], C[j], X;
+      uma q[0], r[j], anc;
     }
   }
-  if (A[n-1] == 1) {cx B[0], C[n-1];}
+  if (a[n-1] == 1) {cx q[0], r[n-1];}
 }
 
-// unworking 
-//@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |a*b>,   X ~> |0>
-//@post                                B ~> |b>,         C ~> |0>,     X ~> |0>
-def unConstOopMult(uint[n] A, qubit[n] B, qubit[n] C, qubit X) {
-  if (A[n-1] == 1) {cx B[0], C[n-1];}
+@pre a % 2 == 1, q ~> |b:uint[n]>, r ~> |c:uint[n]>, anc ~> |0>
+@post q ~> |b>, r ~> |c-a*b>, anc ~> |0>
+def constUnmult(uint[n] a, qubit[n] q, qubit[n] r, qubit anc) {
+  if (a[n-1] == 1) {cx q[0], r[n-1]; }
   for uint k in [0:n-2] {
     uint j = n-2-k;
     uint m = n - j;
-    if (A[j] == 1) {
-      inv @ uma B[0], C[j], X;
-      for uint t in [2:m-1] {
-        inv @ uma B[t-1], C[t+j-1], B[t-2]; 
-      }
-      cx B[m-1], C[n-1];
-      cx B[m-2], C[n-1];
-      for uint i in [1:m-2] {
-        inv @ maj B[m-1-i],C[m-1-i+j],B[m-2-i];
-      }
-      inv @ maj B[0], C[j], X; 
-    }
-  }
-}
-
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |c:uint[n]>,   X ~> |0>
-@post                                B ~> |b>,         C ~> |c+a*b>,     X ~> |0>
-def ccmult(uint[n] A, qubit[n] B, qubit[n] C, qubit X) {
-  for uint j in [0:n-2] {
-    uint m = n - j;
-    maj B[0], C[j], X;                // Forward MAJ ripple
+    if (a[j] == 1) {cx q[0], r[j];}
+    maj q[0], r[j], anc;
     for uint i in [1:m-2] {
-        maj B[i],C[i+j],B[i-1];
-    }
-    if (A[j] == 1) {
-      cx B[m-2], C[n-1];
-      cx B[m-1], C[n-1];
-    }
-    for uint t in [2:m-1] {           // Reverse UMA ripple
-        uint i = m - t; 
-        inv @ maj B[i], C[i+j], B[i-1]; 
-        if (A[j] == 1) {
-          cx B[i-1], C[i+j];
-          cx B[i], C[i+j];
+        if (a[j] == 1) {
+          cx q[i-1], r[i+j];
+          cx q[i], r[i+j];
         }
+        maj q[i], r[i+j], q[i-1];
     }
-    inv @ maj B[0], C[j], X; 
-    if (A[j] == 1) {cx B[0], C[j];}
-  }
-  if (A[n-1] == 1) {cx B[0], C[n-1]; }
-}
-
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |c:uint[n]>,   X ~> |0>
-@post  A ~> a,                       B ~> |b>,         C ~> |c-a*b>,     X ~> |0>
-def constUnmult(uint[n] A, qubit[n] B, qubit[n] C, qubit X) {
-  if (A[n-1] == 1) {cx B[0], C[n-1]; }
-  for uint k in [0:n-2] {
-    uint j = n-2-k;
-    uint m = n - j;
-    if (A[j] == 1) {cx B[0], C[j];}
-    maj B[0], C[j], X; 
-    for uint i in [1:m-2] {         
-        if (A[j] == 1) {
-          cx B[i-1], C[i+j];
-          cx B[i], C[i+j];
-        }
-        maj B[i], C[i+j], B[i-1]; 
-    }
-    if (A[j] == 1) {
-      cx B[m-2], C[n-1];
-      cx B[m-1], C[n-1];
+    if (a[j] == 1) {
+      cx q[m-2], r[n-1];
+      cx q[m-1], r[n-1];
     }
     for uint i in [1:m-2] {
         uint f = m-1-i;
-        inv @ maj B[f],C[f+j],B[f-1];
+        inv @ maj q[f],r[f+j],q[f-1];
     }
-    inv @ maj B[0], C[j], X;    
+    inv @ maj q[0], r[j], anc;
   }
 }
 
-@pre  A ~> |a:uint[n]>, B ~> |b:uint[n]>
-@post A ~> |b>,         B ~> |a>
-def SWAP(qubit[n] A, qubit[n] B) {
-  for uint i in [0:n-1] { swap A[i], B[i]; }
+@pre q ~> |a:uint[n]>, r ~> |b:uint[n]>
+@post q ~> |b>, r ~> |a>
+def SWAP(qubit[n] q, qubit[n] r) {
+  for uint i in [0:n-1] { swap q[i], r[i]; }
 }
 
-@pre  ctl ~> |c:bit>, A ~> |a:uint[n]>,     B ~> |b:uint[n]>
-@post ctl ~> |c>,     A ~> |c*b + (~c)*a>, B ~> |c*a + (~c)*b>
-def cSWAP(qubit ctl, qubit[n] A, qubit[n] B) {
-  for uint i in [0:n-1] { ctrl @ swap ctl, A[i], B[i]; }
+@pre ctl ~> |c:bit>, q ~> |a:uint[n]>, r ~> |b:uint[n]>
+@post ctl ~> |c>, q ~> |c*b + (~c)*a>, r ~> |c*a + (~c)*b>
+def cSWAP(qubit ctl, qubit[n] q, qubit[n] r) {
+  for uint i in [0:n-1] { ctrl @ swap ctl, q[i], r[i]; }
 }
 
 def minv(uint[n] a)-> uint[n] {
   uint[n] ret = 1;
-  for uint i in [1:2**n]{      
+  for uint i in [1:2**n]{
     if ((a * i) % 2**n == 1){
       ret = i;
     }
@@ -175,53 +115,52 @@ def minv(uint[n] a)-> uint[n] {
   return ret;
 }
 
-@pre  A ~> a:uint[n], B ~> b:uint[n], a % 2 == 1
-@post B ~> 1
-def check(uint[n] A, uint[n] B) {
-  B = A * minv(A);
+@pre a % 2 == 1
+@post ret ~> 1
+def check(uint[n] a) -> uint[n] {
+  uint[n] result = a * minv(a);
+  return result;
 }
 
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |0>,   X ~> |0>
-@post  A ~> a,                       B ~> |b*a>,       C ~> |0>,   X ~> |0>
-def inPlaceMult(uint[n] A, qubit[n] B, qubit[n] C, qubit X) {
-  constOopMult(A, B, C, X);
-  SWAP(B, C);
-  constUnmult(minv(A), B, C, X);
+@pre a % 2 == 1, q ~> |b:uint[n]>, r ~> |0>, anc ~> |0>
+@post q ~> |b*a>, r ~> |0>, anc ~> |0>
+def inPlaceMult(uint[n] a, qubit[n] q, qubit[n] r, qubit anc) {
+  constOopMult(a, q, r, anc);
+  SWAP(q, r);
+  constUnmult(minv(a), q, r, anc);
 }
 
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, ctl ~> |c:bit>, B ~> |b:uint[n]>,      C ~> |0>,D ~> |0>,   X ~> |0>
-@post  A ~> a,                       ctl ~> |c>,     B ~> |c*b*a + (~c)*b>, C ~> |0>,D ~> |0>,   X ~> |0>
-def cMult(qubit ctl, uint[n] A, qubit[n] B, qubit[n] C, qubit[n] D, qubit X) {
+@pre a % 2 == 1, ctl ~> |c:bit>, q ~> |b:uint[n]>, r ~> |0>, work ~> |0>, anc ~> |0>
+@post ctl ~> |c>, q ~> |c*b*a + (~c)*b>, r ~> |0>, work ~> |0>, anc ~> |0>
+def cMult(qubit ctl, uint[n] a, qubit[n] q, qubit[n] r, qubit[n] work, qubit anc) {
   x ctl;
-  cSWAP(ctl, B, C);
-  inPlaceMult(A, B, D, X);
-  cSWAP(ctl, B, C);
+  cSWAP(ctl, q, r);
+  inPlaceMult(a, q, work, anc);
+  cSWAP(ctl, q, r);
   x ctl;
 }
 
-@pre   A ~> a:uint[n]{ a % 2 == 1 }, B ~> |b:uint[n]>, C ~> |0>,   ANC1 ~> |0>, ANC2 ~> |0>,  X ~> |0>
-@post  A ~> a,                       B ~> |b>,         C ~> |a^b>, ANC1 ~> |0>, ANC2 ~> |0>,  X ~> |0>
-def modExp(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X) {
-  uint[n] tmp = 0;
-  tmp = A;
-  x C[0];
+@pre a % 2 == 1, q ~> |b:uint[n]>, r ~> |0>, dummy ~> |0>, work ~> |0>, anc ~> |0>
+@post q ~> |b>, r ~> |a^b>, dummy ~> |0>, work ~> |0>, anc ~> |0>
+def modExp(uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit anc) {
+  uint[n] power = a;
+  x r[0];
   for int i in [0:n-1] {
-    cMult(B[i], A, C, ANC1, ANC2, X);
-    A = A * A;
+    cMult(q[i], power, r, dummy, work, anc);
+    power = power * power;
   }
-  A = tmp;
 }
 
-@pre a ~> |q:uint[n]>
-@post a ~> sum{r:uint[n]}.exp(-2*q*r/(2^n))|r>
-def iqft(qubit[n] a) {
+@pre q ~> |qval:uint[n]>
+@post q ~> sum{rval:uint[n]}.exp(-2*qval*rval/(2^n))|rval>
+def iqft(qubit[n] q) {
     for int i in [0:(n/2)-1] {
-      swap a[i], a[n-1-i];
+      swap q[i], q[n-1-i];
     }
     for int i in [0:n-1] {
-        h a[i];
+        h q[i];
         for int j in [i+1:n-1] {
-            crz(-2*pi/(2**(j-i+1))) a[i], a[j];
+            cp(-2*pi/(2**(j-i+1))) q[i], q[j];
         }
     }
 }
@@ -240,84 +179,44 @@ def order(uint[n] a) -> uint[n] {
   return ret;
 }
 
-@pre  a ~> 3, ret ~> 0
-@post ret ~> 2
-def orderconst(uint[n] a, uint[n] ret) {
-  uint[n] current = 1;
-  uint[n] flag = 0;
-  for uint i in [1:(2**n)-1] {
-    current = (current * a) % 2**n;
-    if (current == 1 && flag == 0) {
-      ret = uint[n](i);
-      flag = 1;
-    }
-  }
-}
-
-@pre  a ~> 3, ret ~> 0
-@post ret ~> 2
-def orderconst2(uint[n] a, uint[n] ret) {
-  uint tmp = order(a);
-  ret = tmp;
-}
-
-@pre  A ~> a:uint[n], a % 2 == 1, a != 1, ret ~> 1
+@pre a % 2 == 1, a != 1
 @post ret ~> 1
-def checkOrd(uint[n] A, uint[n] ret) {
+def checkOrd(uint[n] a) -> uint[n] {
   uint[n] tmp = 0;
-  tmp = order(A);
-  ret = 1;
-  for uint i in [1:2**n] {
+  tmp = order(a);
+  uint[n] result = 1;
+  for uint i in [1:2**n-1] {
     if (uint[n](i) <= tmp) {
-    	ret = ret * A;
+      result = result * a;
     }
   }
+  return result;
 }
 
-@pre  A ~> a:uint[n], a % 2 == 1, a != 1, B ~> |order(a)>, C ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>
-@post B ~> |order(a)>, C ~> |1>
-def checkModExp(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X) {
-  modExp(A, B, C, ANC1, ANC2, X);
+@pre a % 2 == 1, a != 1, q ~> |order(a)>, r ~> |0>, dummy ~> |0>, work ~> |0>, anc ~> |0>
+@post q ~> |order(a)>, r ~> |1>
+def checkModExp(uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit anc) {
+  modExp(a, q, r, dummy, work, anc);
 }
 
-//@pre  A ~> a:uint[n] { a % 2 == 1 }, B ~> |0>, C ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>
-//@post result ~> 0
-def shora(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X, uint[n] result) {
-  h B;
-  modExp(A, B, C, ANC1, ANC2, X);
-  iqft(B);
+@pre a % 2 == 1, q ~> |0>, r ~> |0>, dummy ~> |0>, work ~> |0>, anc ~> |0>
+@post (q, r) ~> sum{b:uint[n]}.sum{c:uint[n]}.exp(-2*b*c/(2^n))|c, a^b>
+def shor(uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit anc) {
+  h q;
+  modExp(a, q, r, dummy, work, anc);
+  iqft(q);
+}
+
+
+@pre a % 2 == 1, a != 1, q ~> |0>, r ~> |0>, dummy ~> |0>, work ~> |0>, anc ~> |0>
+@post ret ~> 0
+def checkShor(uint[n] a, qubit[n] q, qubit[n] r, qubit[n] dummy, qubit[n] work, qubit anc) -> uint[n] {
+  shor(a, q, r, dummy, work, anc);
+
   uint[n] cc = 0;
-  cc = measure C;
-  result = measure B;
+  cc = measure r;
+  uint[n] result = measure q;
 
-  result = result % 2;
-}
-
-@pre  A ~> a:uint[n], a % 2 == 1, a != 1, B ~> |0>, C ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>
-@post result ~> 0
-def shorb(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X, uint[n] result) {
-  h B;
-  modExp(A, B, C, ANC1, ANC2, X);
-  iqft(B);
-  uint[n] cc = 0;
-  cc = measure C;
-  result = measure B;
-
-  result = result % order(A);
-}
-
-@pre  A ~> a:uint[n] { a % 2 == 1 }, B ~> |0>, C ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>
-@post (B,C) ~> sum{b:uint[n]}.sum{c:uint[n]}.exp(-2*b*c/(2^n))|c,a^b>
-def shorc(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X) {
-  h B;
-  modExp(A, B, C, ANC1, ANC2, X);
-  iqft(B);
-}
-
-//@pre  A ~> a:uint[n] { a % 2 == 1}, B ~> |0>, C ~> |0>, ANC1 ~> |0>, ANC2 ~> |0>, X ~> |0>
-//@post (B,C) ~> sum{b:uint[n]{b < order(a)},c:uint[n]{c < order(a)}}.exp(-2*b*c/order(a))|b * ((2^n) / order(a)), a^c>
-def shord(uint[n] A, qubit[n] B, qubit[n] C, qubit[n] ANC1, qubit[n] ANC2, qubit X) {
-  h B;
-  modExp(A, B, C, ANC1, ANC2, X);
-  iqft(B);
+  result = result % (2**n / order(a));
+  return result;
 }

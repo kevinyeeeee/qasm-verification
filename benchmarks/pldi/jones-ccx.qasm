@@ -1,34 +1,34 @@
 include "stdgates.inc";
 
-@pre  a ~> |A:bit>, b ~> |B:bit>, c ~> |C:bit>, anc ~> |0>
-@post a ~> |A>,     b ~> exp(-(A*B)/2)|B>,     c ~> |C+A*B>, anc ~> |0>
-gate cj_tof_star a, b, c, anc {
-    h c;
-    cx a, anc;
-    cx c, a;
-    cx c, b;
-    cx b, anc;
-    tdg a;
-    tdg b;
-    t c;
+@pre q ~> |qval:bit>, r ~> |rval:bit>, target ~> |tval:bit>, anc ~> |0>
+@post q ~> |qval>, r ~> exp(-(qval*rval)/2)|rval>, target ~> |tval+qval*rval>, anc ~> |0>
+gate cj_tof_star q, r, target, anc {
+    h target;
+    cx q, anc;
+    cx target, q;
+    cx target, r;
+    cx r, anc;
+    tdg q;
+    tdg r;
+    t target;
     t anc;
-    cx b, anc;
-    cx c, b;
-    cx c, a;
-    cx a, anc;
-    h c;
+    cx r, anc;
+    cx target, r;
+    cx target, q;
+    cx q, anc;
+    h target;
 }
 
-@pre    a   ~> |q:bit>,  b  ~> |r:bit>,   c ~> |w:bit> , anc1 ~> |0>, anc2~> |0>
-@post   a   ~> |q>,  b  ~> |r> ,  c ~> |w + q*r>, anc1 ~> |0> , anc2 ~> |0> 
-def cj_tof (qubit a, qubit b, qubit c, qubit anc1, qubit anc2) {
-    cj_tof_star a, b, anc1, anc2;
+@pre q ~> |qval:bit>, r ~> |rval:bit>, target ~> |tval:bit>, anc1 ~> |0>, anc2 ~> |0>
+@post q ~> |qval>, r ~> |rval>, target ~> |tval + qval*rval>, anc1 ~> |0>, anc2 ~> |0>
+def cj_tof (qubit q, qubit r, qubit target, qubit anc1, qubit anc2) {
+    cj_tof_star q, r, anc1, anc2;
     s anc1;
-    cx anc1, c;
+    cx anc1, target;
     h anc1;
-    bit meas = measure anc1;
-    if (meas == 1){ 
-        cz a, b;
+    bit result = measure anc1;
+    if (result == 1){
+        cz q, r;
         x anc1;
     }
 }

@@ -1,11 +1,11 @@
-@pre q ~> |e:bit> , (a, b) ~> sum{x:bit}.|x,x>
-@post b ~> |e>
-def tele(qubit q, qubit a, qubit b,) {
-  cx q, a;
+@pre q ~> |e:bit>, (anc, r) ~> sum{qval:bit}.|qval, qval>
+@post r ~> |e>
+def tele(qubit q, qubit anc, qubit r) {
+  cx q, anc;
   h q;
-  bit[2] c;
-  c[0] = measure q;
-  c[1] = measure a;
-  if (c[1] == 1) { x b; }
-  if (c[0] == 1) { z b; }
+  bit[2] result;
+  result[0] = measure q;
+  result[1] = measure anc;
+  if (result[1] == 1) { x r; }
+  if (result[0] == 1) { z r; }
 }

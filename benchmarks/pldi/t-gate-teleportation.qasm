@@ -1,20 +1,20 @@
 include "stdgates.inc";
 
-@pre    tstate            ~> |0> , data               ~> |psi:bit>
-@post   tstate            ~> |0> , data               ~> exp(psi/4)|psi>
-def t_gate_teleportation (qubit tstate, qubit data) {
+@pre anc ~> |0>, q ~> |qval:bit>
+@post anc ~> |0>, q ~> exp(qval/4)|qval>
+def t_gate_teleportation (qubit anc, qubit q) {
     //prepare T-state
-    h tstate;
-    t tstate;
+    h anc;
+    t anc;
 
     //entangle
-    cx data, tstate;
+    cx q, anc;
 
-    //conditional S correction on data
-    bit m = measure tstate;
-    if ( m == 1 ){
-        x tstate;
-        s data;
+    //conditional S correction on q
+    bit result = measure anc;
+    if ( result == 1 ){
+        x anc;
+        s q;
     }
-}   
+}
 

@@ -1068,6 +1068,14 @@ evalExpr p expr = case expr of
     v <- evalExpr p a
     evalUop uop v >>= castValue (ty annotation)
 
+  -- Special case for modular exponentiation
+  EBOp t (EBOp _ a PowOp b) ModOp c -> do
+    v1 <- evalExpr p a
+    v2 <- evalExpr p b
+    v3 <- evalExpr p c
+    result <- evalModExp v1 v2 v3
+    if isQuantum (ty t) then return result else castValue (ty t) result
+
   EBOp t a bop b -> do
     v1 <- evalExpr p a
     v2 <- evalExpr p b
@@ -1224,6 +1232,30 @@ evalBop v1 op v2 = case (op, v1, v2) of
   (ConcatOp, VUInt l1, VUInt l2) -> error "Unsupported creg concatenation"
 
   _  -> error $ "Bad operands to binary operator: " ++ show v1 ++ " " ++ show op ++ " " ++ show v2
+
+-- | Evaluates modular exponentiation
+evalModExp :: Value -> Value -> Value -> Simulator Value
+evalModExp a b c = case (a, b, c) of
+  (VInt (Concrete i1), VInt (Concrete i2), VInt (Concrete i3)) ->
+    return . VInt . Concrete $ (i1 ^ i2) `rem` i3
+  (VUInt (Concrete i1), VUInt (Concrete i2), VUInt (Concrete i3)) ->
+    return . VUInt . Concrete $ (i1 ^ i2) `rem` i3
+  (VInt i1, VInt i2, VInt i3)       ->
+    let si1 = toSymbolic i1
+        si2 = toSymbolic i2
+        si3 = toSymbolic i3
+    in
+      return . VInt . Symbolic $ sModExp si1 si2 si3
+  (VUInt i1, VUInt i2, VUInt i3)    ->
+    let si1 = toSymbolic i1
+        si2 = toSymbolic i2
+        si3 = toSymbolic i3
+    in
+      return . VUInt . Symbolic $ sModExp si1 si2 si3
+  (VFloat f1, VFloat f2, VFloat f3) ->
+    let interm = f1 ** f2 in
+      return . VFloat $ interm - f3 * fromIntegral (floor $ interm / f3)
+    
   
 -- | Simulates a declaration
 simDecl :: Decl ElaboratedType -> Simulator ()
@@ -1557,7 +1589,8 @@ simAnnotated p annots stmt = case (annots, stmt) of
       (DDef { }, Just sum) -> addSummary (declID decl) sum
       _  -> return ()
     return Nothing
-  ([Assert a], SWhile _ cond body) -> error "unimplemented"
+  ([Assert a], SWhile _ cond body) ->
+    simWhileWithInv p a cond body
   ([Assert a], _) -> do
     checkAssertion a
     simStmt p stmt
@@ -1594,6 +1627,14 @@ checkDecl pre post refs decl = case decl of
           val <- initializeVar id typ
           declare False id val
   
+-- | Verifies a loop & executes it
+simWhileWithInv :: SBool Var ->
+                   [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+                   Expr ElaboratedType ->
+                   Stmt ElaboratedType ->
+                   Simulator (Maybe Value)
+simWhileWithInv p inv cond body = error "unimplemented" 
+
 -- | Verifies a statement pre/post condition
 checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
              [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
@@ -1605,15 +1646,6 @@ checkStmt pre post refs stmt = do
 
   -- Generate the initial state
   mapM evalPre pre
-  --(locs, ps, ps') <- fmap mconcat $ mapM evalCond pre
-  --updateState locs ps ps'
-
-  -- Hack for backwards compatibility
-  --mapM updateCState pre
-
-  liftIO $ putStrLn $ "Initial env"
-  env <- get
-  liftIO $ printEnv' env
 
   -- Evaluate refinements
   refinements  <- evalRefinements <$> mapM (evalExpr 1) refs
@@ -1623,10 +1655,6 @@ checkStmt pre post refs stmt = do
   -- Apply refinments
   modify $ \env -> env { qheap = guard <> qheap env }
   simplifyEnv
-
-  liftIO $ putStrLn $ "Refined env"
-  env <- get
-  liftIO $ printEnv' env
 
   prePS <- gets qheap
   -- Simulate the body
@@ -1641,20 +1669,10 @@ checkStmt pre post refs stmt = do
   postPS     <- grind <$> formatResult (concat $ fst $ unzip q) (concat $ fst $ unzip c)
   postSpecPS <- grind <$> generatePost (snd $ unzip q) (snd $ unzip c)
 
-{-
-  postPSQ <- truncate (length locs) 
-  (locs, ps, ps') <- fmap mconcat $ mapM evalCond post
-  postPS <- grind <$> truncate (length locs) <$> (permute locs) <$> gets qheap
-  let postSpecPS = grind $ interleave ps ps'
--}
-
   -- Apply classical refinements to both final state and post condition
   let postPS'     = grind $ postPS
   let postSpecPS' = grind $ guard <> postSpecPS
   middle <- liftIO $ getCPUTime
-
-  --liftIO $ putStrLn $ "final state: " ++ show postPS'
-  --liftIO $ putStrLn $ "final spec: " ++ show postSpecPS'
 
   -- Check equivalence
   let (res,count) = uglyequiv (grind postPS') (grind postSpecPS')

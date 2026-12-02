@@ -1,15 +1,15 @@
 OPENQASM 3.0;
 const uint n = 4;
-@pre a ~> |q:uint[n]>
-@post a ~> sum{r:uint[n]}.exp(2*q*r/(2^n))|r>
-def qftn(qubit[n] a) {
+@pre q ~> |qval:uint[n]>
+@post q ~> sum{rval:uint[n]}.exp(2*qval*rval/(2^n))|rval>
+def qftn(qubit[n] q) {
     for int i in [0:(n/2)-1] {
-      swap a[i], a[n-1-i];
+      swap q[i], q[n-1-i];
     }
     for int i in [0:n-1] {
-        h a[i];
+        h q[i];
         for int j in [i+1:n-1] {
-            cp(2*pi/(2**(j-i+1))) a[i], a[j];
+            cp(2*pi/(2**(j-i+1))) q[i], q[j];
         }
     }
 }
