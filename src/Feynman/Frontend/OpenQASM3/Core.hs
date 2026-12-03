@@ -31,10 +31,16 @@ type Location   = S.SourceRef
 
 data Annotation a = 
       Other (String,String)
-    | Assert [([AccessPath a],Expr a)]
+    | Assert (Assertion a)
     | Fn (Expr a,Expr a)
-    | Triple [([AccessPath a], Expr a)] [([AccessPath a], Expr a)] [Expr a]
+    | Triple (Assertion a) (Assertion a)
   deriving (Eq, Show)
+
+-- | Assertions
+data Assertion a = Assertion {
+  heapVal :: [([AccessPath a], Expr a)],
+  guards  :: [Expr a]
+} deriving (Eq, Show)
 
 type Version    = (Int, Maybe Int)
 
@@ -394,8 +400,9 @@ prettyPrintAnnotation a = case a of
   Other (s1, s2) -> "@" ++ s1 ++ " " ++ s2
   Assert xs      -> "@assert " ++ showAssertion xs
   Fn    (e1, e2) -> prettyPrintExpr e1 ++ " --> " ++ prettyPrintExpr e2
-  Triple pre post _ -> "@pre " ++ showAssertion pre ++ "\n@post " ++ showAssertion post
-  where showAssertion xs = intercalate ", " [prettyPrintAPList a ++ " ~> " ++ prettyPrintExpr b | (a,b) <- xs]
+  Triple pre post -> "@pre " ++ showAssertion pre ++ "\n@post " ++ showAssertion post
+  where showAssertion (Assertion xs gs) = intercalate ", " $
+          [prettyPrintAPList a ++ " ~> " ++ prettyPrintExpr b | (a,b) <- xs] ++ map prettyPrintExpr gs
         prettyPrintAPList []  = "_"
         prettyPrintAPList [x] = prettyPrintAP x
         prettyPrintAPList xs  = "(" ++ intercalate ", " (map prettyPrintAP xs) ++ ")"
@@ -540,11 +547,13 @@ prettyPrintType typ = case typ of
 qasmToCore :: S.ParseNode -> Either ErrMsg (Prog Location)
 qasmToCore = translateProg
 
+-- | Translation of spec types to types
 typeFromSpec :: a -> Spec.Type -> TypeExpr a
 typeFromSpec x Spec.Bit = TBool
 typeFromSpec x (Spec.Reg e) = TCReg (exprFromSpec x e)
 typeFromSpec x (Spec.UInt e) = TUInt . Just $ exprFromSpec x e
 
+-- | Translation of spec access paths to access paths
 accessPathFromSpec :: a -> [Spec.SExpr] -> [AccessPath a]
 accessPathFromSpec x es = case es of
   [e] -> [go e]
@@ -552,6 +561,7 @@ accessPathFromSpec x es = case es of
   where go (Spec.Var i Nothing) = AVar x i
         go (Spec.Var i (Just e')) = AIndex x i (exprFromSpec x e')
 
+-- | Translation of spec expressions to expression
 exprFromSpec :: a -> Spec.SExpr -> Expr a
 exprFromSpec x = efs x . Spec.normalizeSpec
   where
@@ -815,21 +825,22 @@ translateAnnotations stmt nodes = case nodes of
       let preAssertions  = SpecParser.parseAssertion . SpecLexer.lexer $ str
           postAssertions = SpecParser.parseAssertion . SpecLexer.lexer $ str' in do
         rest <- translateAnnotations stmt ns
-        let (preAssertions', preRefinements)   = translateAssertions c preAssertions
-            (postAssertions', postRefinements) = translateAssertions c postAssertions in
-          return $ Triple preAssertions' postAssertions' (preRefinements ++ postRefinements) : rest
+        return $ Triple (translateAssertions c preAssertions) (translateAssertions c' postAssertions) : rest
   node:ns -> do
     annot <- translateAnnotation stmt node
     rest <- translateAnnotations stmt ns
     return $ annot : rest
   [] -> return []
-  where 
-    translateAssertions c = foldl (go c) ([], [])
-    go c (as, rs) (Spec.Pointsto lvl e) =
-      let (e', ref) = Spec.collectRefinements e in
-        (as ++ [(accessPathFromSpec c lvl, exprFromSpec c e')], maybe rs (\x -> rs ++ [exprFromSpec c x]) ref)
-    go c (as, rs) (Spec.Discard e)       = (as, rs)
-    go c (as, rs) (Spec.Pure e)          = (as , rs ++ [exprFromSpec c e])
+
+-- | Preserve refinements and pure predicates for every kind of assertion.
+translateAssertions :: Location -> [Spec.Assertion] -> Assertion Location
+translateAssertions c = foldl go (Assertion [] []) where
+  go (Assertion as rs) (Spec.Pointsto lvl e) =
+    let (e', ref) = Spec.collectRefinements e in
+      Assertion (as ++ [(accessPathFromSpec c lvl, exprFromSpec c e')])
+                (rs ++ maybe [] (\x -> [exprFromSpec c x]) ref)
+  go a (Spec.Discard _) = a
+  go (Assertion as rs) (Spec.Pure e) = Assertion as (rs ++ [exprFromSpec c e])
 
 -- | Translation of Annotations
 translateAnnotation :: Stmt Location -> S.ParseNode -> Either ErrMsg (Annotation S.SourceRef)
@@ -843,13 +854,11 @@ translateAnnotation stmt node = case node of
         e2lst = expand $ exprFromSpec c e2
         aplst = map (:[]) $ getArgList stmt
     in
-      return $ Triple (zip aplst e1lst) (zip aplst e2lst) []
+      return $ Triple (Assertion (zip aplst e1lst) []) (Assertion (zip aplst e2lst) [])
     --Right (Fn (exprFromSpec c e1, exprFromSpec c e2))
   S.Node (S.Annotation a str _) [] c -> return (Other (a,str))
   _  -> Left (Err $ "Fatal: malformed annotation node (" ++ show node ++ ")")
   where 
-    translateAssertions c assertions = 
-      fmap ((\(Spec.Pointsto lvl e2) -> (accessPathFromSpec c lvl,exprFromSpec c e2))) assertions
     expand e = case e of
       Ket c e        -> map (Ket c) $ expand e
       Tensor _ e1 e2 -> expand e1 ++ expand e2

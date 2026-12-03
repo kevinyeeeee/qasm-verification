@@ -659,15 +659,29 @@ simAnnotated p annots stmt = case stmt of
   _               -> simStmt p stmt
   where
     (pre, post, refs) = case List.find (\a -> case a of
-      Triple _ _ _ -> True
+      Triple _ _ -> True
       _            -> False ) annots of
-        Just (Triple pre post refs) -> (pre, post, refs)
+        Just (Triple pre post) -> (legacyPoints pre, legacyPoints post, legacyGuards pre ++ legacyGuards post)
         _                           -> ([] , []  , []  )
     getInv []     = error "Loop annotation is not an invariant"
     getInv (x:xs) = case x of
-      Assert a -> a
+      Assert a -> legacyPoints a
       _        -> getInv xs
       
+
+-- | Adapter for the older pathsum simulator's points-to based interface.
+legacyPoints :: Assertion a -> [([AccessPath a], Expr a)]
+legacyPoints a = pointsTo a ++ concatMap equality (guards a) where
+  equality (EBOp _ lhs EqOp e) = case unwrap lhs of
+    EVar c id -> [([AVar c id], e)]
+    EIndex c (EVar _ id) i -> [([AIndex c id i], e)]
+    _ -> []
+  equality _ = []
+  unwrap (ECast _ _ e) = unwrap e
+  unwrap e = e
+
+legacyGuards :: Assertion a -> [Expr a]
+legacyGuards a = [g | g <- guards a, null $ legacyPoints (Assertion [] [g])]
 
 verifyAssert :: [(AccessPath a, Expr a)] -> Simulator ()
 verifyAssert conds = error "TODO"

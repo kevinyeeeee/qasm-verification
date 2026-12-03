@@ -15,6 +15,7 @@ import Control.Monad.State
 import Data.Map (Map)
 import qualified Data.Map as Map
 import Data.Maybe (isJust, fromJust, fromMaybe)
+import Data.List (partition)
 import Data.Bits
 
 import Feynman.Core (ID)
@@ -632,17 +633,19 @@ broadcast xs = case foldM go (-1) xs of
       AVar (EType (TQReg _) c v) var ->
         AIndex (EType TQBit c v) var (EInt (pureType $ TUInt Nothing) i)
       _                            -> ap
-      
-tcEq :: ([AccessPath Location],Expr Location) -> TC ([AccessPath ElaboratedType],Expr ElaboratedType)
-tcEq (ap,e) = do 
+
+-- | Type check a heap assertion 
+tcHeapAssert :: ([AccessPath Location], Expr Location) -> TC ([AccessPath ElaboratedType], Expr ElaboratedType)
+tcHeapAssert (ap,e) = do 
   paths <- mapM tcAccessPath ap
   let p = head paths
-  let listtype = if isQuantum (typeof p) then
-        foldl addType (TQReg 0) paths
-      else
-        foldl addType (TCReg 0) paths
+  let listtype
+        | not (isQuantum (typeof p)) && null (tail paths) = typeof p
+        | isQuantum (typeof p) = foldl addType (TQReg 0) paths
+        | otherwise = foldl addType (TCReg 0) paths
   modifyConstraint (\_ -> Just (toConstraint listtype));
   e <- tcExpr e
+  e <- if isQuantum listtype then return e else coerce e listtype
   return (paths,e)
   where
     addType t a = case (isQuantum t, isQuantum (typeof a)) of
@@ -655,17 +658,42 @@ tcEq (ap,e) = do
       TBool          -> 1
       TCReg n        -> n
       TUInt (Just n) -> n
+      TInt (Just n) -> n
 
+-- | Type check an assertions
+tcAssertion :: Assertion Location -> TC (Assertion ElaboratedType)
+tcAssertion (Assertion ps gs) = do
+  ps' <- mapM tcHeapAssert ps
+  gs' <- mapM (flip tcExprAs TBool) gs
+  let (qs, cs) = partition (isQuantum . typeof . head . fst) ps'
+  eqs <- forM cs $ \(aps,e) -> do
+    lhs <- case aps of
+      [ap] -> return $ exprFromAP ap
+      _ -> do
+        es <- forM aps $ \ap -> coerce (exprFromAP ap) (TCReg $ width $ typeof ap)
+        return $ foldl1 concatExpr es
+    let stored = ECast (getAnnotation lhs) (asTypeExpr' $ typeof lhs) lhs
+    return $ EBOp (pureType TBool) stored EqOp e
+  return $ Assertion qs (eqs ++ gs')
+  where
+    width t = case t of
+      TCReg n -> n
+      TUInt (Just n) -> n
+      TInt (Just n) -> n
+      _ -> 1
+    concatExpr a b = EBOp (pureType $ TCReg $ width (typeof a) + width (typeof b)) a ConcatOp b
+
+-- | Type check an annotation
 tcAnnotation :: Stmt Location -> Annotation Location -> TC (Annotation ElaboratedType)
 tcAnnotation _ (Other ss) = return (Other ss)
 tcAnnotation _ (Assert eqs) = do
-  eqs <- mapM tcEq eqs
+  eqs <- tcAssertion eqs
   return (Assert eqs)
 tcAnnotation _ (Fn (e1,e2)) = do 
   e1 <- tcExpr e1
   e2 <- tcExpr e2
   return (Fn (e1, e2))
-tcAnnotation stmt (Triple pre post refs) = case stmt of
+tcAnnotation stmt (Triple pre post) = case stmt of
   SDeclare _ decl -> 
     let (params, ret) = case decl of
           DDef  {dparams = p, dreturns = d} -> (p, d)
@@ -676,16 +704,15 @@ tcAnnotation stmt (Triple pre post refs) = case stmt of
     scope <- openProcScope (zip ids types)
     -- Hack for passing declarations in annotations through
     pushScope
-    pre <- mapM tcEq pre
+    pre <- tcAssertion pre
     case ret of
       Nothing -> return ()
       Just t  -> resolveType t >>= assign "ret" . pureType
-    post <- mapM tcEq post
-    refs <- mapM tcExpr refs
+    post <- tcAssertion post
     annotScope <- gets (head . scopes)
     modify $ \env -> env { annots = annotScope }
     closeProcScope scope
-    return (Triple pre post refs)
+    return (Triple pre post)
 
 -- | Expression type checking
 tcExpr :: Expr Location -> TC (Expr ElaboratedType)
@@ -872,15 +899,6 @@ tcExpr expr0 = case expr0 of
           (t, s) -> error $ show t ++ " -- " ++ show expr1 ++ " otimes " ++ show expr2
     return $ Tensor (pureType ty) expr1 expr2
 
-    -- let (ids,types) = unzip params
-    -- paramTypes <- mapM resolveType types
-    -- let params = zip ids paramTypes
-    -- ret <- mapM resolveType ret
-    -- let fTyp = TProc paramTypes ret
-    -- scopes <- openProcScope $ (var,fTyp):params
-    -- body <- tcStmt body
-    -- closeProcScope scopes
-    -- assign var (constType fTyp)
   _ -> error $ show expr0
 
 
