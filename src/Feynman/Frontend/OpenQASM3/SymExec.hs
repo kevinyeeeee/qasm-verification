@@ -172,9 +172,6 @@ instance Show Summary where
   show (GateSummary ps) = show ps
   show (DefSummary ps)  = "<closure>"
 
--- | Specifications
-type Assertion = [([AccessPath ElaboratedType], Expr ElaboratedType)]
-
 -- | Values of the simulator
 data Value =
     VUnit
@@ -193,6 +190,9 @@ data Value =
             summary :: Maybe Summary }
   | VLinOp (Pathsum DMod2) -- For path sums
   deriving (Show)
+
+-- | Environment bindings
+data Binding = Binding { boundType :: Type, boundVal :: Value} deriving (Show)
 
 -- | LValues for assignment
 data LValue =
@@ -399,7 +399,7 @@ initEnv = SimEnv Map.empty [] [Map.empty] (ket []) Map.empty [[]]
 
 -- | Initial environment
 globalCtx :: SimEnv -> SimEnv
-globalCtx env = initEnv { globals = globals env }
+globalCtx env = initEnv { globals = globals env, ghosts = ghosts env }
 
 -- | Opens a new local scope
 openScope :: Simulator ()
@@ -1580,10 +1580,10 @@ evalSpecExp e = case e of
 -- | Evaluates an annotation to a concrete heap state
 simAnnotated :: SBool Var -> [Annotation ElaboratedType] -> Stmt ElaboratedType -> Simulator (Maybe Value)
 simAnnotated p annots stmt = case (annots, stmt) of
-  ([Triple pre post refs], SDeclare _ decl) -> do
+  ([Triple pre post], SDeclare _ decl) -> do
     -- Run in a temporary environment
     outer <- get
-    sum <- liftIO $ evalStateT (checkDecl pre post refs decl) (globalCtx outer)
+    sum <- liftIO $ evalStateT (checkDecl pre post decl) (globalCtx outer)
     simDecl decl
     case (decl, sum) of
       (DDef { }, Just sum) -> addSummary (declID decl) sum
@@ -1592,23 +1592,22 @@ simAnnotated p annots stmt = case (annots, stmt) of
   ([Assert a], SWhile _ cond body) ->
     simWhileWithInv p a cond body
   ([Assert a], _) -> do
-    checkAssertion a
+    checkAssertion a (predicate p)
     simStmt p stmt
 
 -- | Verifies a procedure pre/post condition
-checkDecl :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
-             [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
-             [Expr ElaboratedType] ->
+checkDecl :: Assertion ElaboratedType ->
+             Assertion ElaboratedType ->
              Decl ElaboratedType ->
              Simulator (Maybe Summary)
-checkDecl pre post refs decl = case decl of
+checkDecl pre post decl = case decl of
   DDef id params returns body -> do
     liftIO $ putStrLn $ "Verifying " ++ id ++ "..."
     returns' <- mapM evalType returns
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) params
     openProcScope
     mapM_ declareParam params
-    sum <- checkStmt pre post refs body
+    sum <- checkStmt pre post body
     closeProcScope
     tmpSum <- generateSummary params' returns' pre post
     return $ Just tmpSum
@@ -1617,7 +1616,7 @@ checkDecl pre post refs decl = case decl of
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) $ zip args (repeat TQBit)
     openProcScope
     mapM_ declareParam $ zip args (repeat TQBit)
-    sum <- checkStmt pre post refs body
+    sum <- checkStmt pre post body
     closeProcScope
     tmpSum <- generateSummary params' Nothing pre post
     return $ Just tmpSum
@@ -1629,26 +1628,27 @@ checkDecl pre post refs decl = case decl of
   
 -- | Verifies a loop & executes it
 simWhileWithInv :: SBool Var ->
-                   [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
+                   Assertion ElaboratedType ->
                    Expr ElaboratedType ->
                    Stmt ElaboratedType ->
                    Simulator (Maybe Value)
-simWhileWithInv p inv cond body = error "unimplemented" 
+simWhileWithInv p inv cond body = do
+  liftIO $ putStrLn $ "Verifying loop"
 
--- | Verifies a statement pre/post condition
-checkStmt :: [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
-             [([AccessPath ElaboratedType], Expr ElaboratedType)] ->
-             [Expr ElaboratedType] ->
-             Stmt ElaboratedType ->
-             Simulator (Maybe (Pathsum DMod2))
-checkStmt pre post refs stmt = do
-  start <- liftIO $ getCPUTime
+  -- Check the invariant
+  (res, _) <- checkAssertion inv (predicate p)
+
+  -- Save the original state
+  outer <- get
 
   -- Generate the initial state
-  mapM evalPre pre
+  put $ globalCtx outer
+  mapM_ reinitialize (concatMap Map.toList $ reverse $ active outer)
+
+  mapM evalPre (heapVal inv)
 
   -- Evaluate refinements
-  refinements  <- evalRefinements <$> mapM (evalExpr 1) refs
+  refinements  <- concatRefs <$> mapM (fmap toBool . evalExpr 1) (cond:guards inv) 
   refinements' <- primeGhosts refinements
   let guard = refinements <> refinements'
 
@@ -1656,33 +1656,88 @@ checkStmt pre post refs stmt = do
   modify $ \env -> env { qheap = guard <> qheap env }
   simplifyEnv
 
-  prePS <- gets qheap
+  -- Check the invariant
+  (res', _) <- checkAssertion inv guard
+
+  case res && res' of
+    True -> do
+      liftIO $ putStrLn $ "  Success"
+    False -> do
+      liftIO $ putStrLn $ "  Failed"
+
+  put outer
+  return $ Nothing
+
+  where reinitialize (id,val) = initializeVar id (tyOf val) >>= declare False id
+        tyOf val              = case val of
+          VLoc _      -> TQBit
+          VLocList xs -> TQReg (toInteger $ length xs)
+          VInt _      -> TInt Nothing
+          VUInt _     -> TUInt Nothing
+          VBool _     -> TBool
+          VFloat _    -> TFloat Nothing
+          VCmplx _    -> TFloat Nothing
+          _           -> TUnit
+
+        evalPre (ap,expr) = case isQuantum (typeof $ head ap) of
+          False -> do
+              expr' <- ppSpec False expr
+              simStmt 1 $ SAssign (pureType TUnit) (head ap) expr'
+              return ()
+          True  -> do
+              ps   <- ppSpec True expr >>= evalSpec
+              ps'  <- conjugate <$> primeGhosts ps
+              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
+              assignQ locs ps ps'
+
+        assignQ locs ps ps' = do
+          heap <- gets qheap
+          let heap' = applyOn (overwrite' ps) (map prime locs) $
+                      applyOn (overwrite' ps') (map dual locs) heap
+          modify $ \env -> env { qheap = heap' }
+
+        concatRefs = foldr (<>) (identity 0) . map predicate
+
+        toBool (VBool b) = toSymbolic b
+        toBool _         = error "Unexpected: non-Boolean value in guard"
+          
+-- | Verifies a statement pre/post condition
+checkStmt :: Assertion ElaboratedType ->
+             Assertion ElaboratedType ->
+             Stmt ElaboratedType ->
+             Simulator (Maybe (Pathsum DMod2))
+checkStmt pre post stmt = do
+  start <- liftIO $ getCPUTime
+
+  -- Generate the initial state
+  mapM evalPre (heapVal pre)
+
+  -- Evaluate refinements
+  refinements  <- concatRefs <$> mapM (fmap toBool . evalExpr 1) (guards pre)
+  refinements' <- primeGhosts refinements
+  let guard = refinements <> refinements'
+
+  -- Apply refinments
+  modify $ \env -> env { qheap = guard <> qheap env }
+  simplifyEnv
+
   -- Simulate the body
   ret <- simStmt 1 stmt
   case ret of
     Just v  -> declare False "ret" v
     Nothing -> return ()
 
-  -- Generate the post condition
-  (q',c') <- foldM evalPost ([],[]) post
-  let (q, c) = (reverse q', reverse c')
-  postPS     <- grind <$> formatResult (concat $ fst $ unzip q) (concat $ fst $ unzip c)
-  postSpecPS <- grind <$> generatePost (snd $ unzip q) (snd $ unzip c)
+  -- Check the final state
+  (res, count) <- checkAssertion post guard
 
-  -- Apply classical refinements to both final state and post condition
-  let postPS'     = grind $ postPS
-  let postSpecPS' = grind $ guard <> postSpecPS
   middle <- liftIO $ getCPUTime
 
-  -- Check equivalence
-  let (res,count) = uglyequiv (grind postPS') (grind postSpecPS')
   case res of
     True -> do
       end <- liftIO $ getCPUTime
       liftIO $ putStrLn $ "  Success (" ++
                           (format start middle end count) ++ ")"
-      postPS <- grind <$> generatePost (snd $ unzip q) []
-      return $ Just $ grind $ postPS <> (dagger prePS)
+      return Nothing
     False -> do
       end <- liftIO $ getCPUTime
       liftIO $ putStrLn $ "  Failed (" ++
@@ -1706,127 +1761,26 @@ checkStmt pre post refs stmt = do
                       applyOn (overwrite' ps') (map dual locs) heap
           modify $ \env -> env { qheap = heap' }
 
-        evalPost (q,c) (ap,expr) = case isQuantum (typeof $ head ap) of
-          False -> do
-              expr' <- (ppSpec False >=> evalExpr 1) expr
-              case (expr', head ap) of
-                (VBool b, _)          -> return (q, (ap, toSymbolic b):c)
-                -- Hack, TODO fix
-                (VUInt bs, AVar a id) ->
-                  let t = typeof $ head ap
-                      bs' = case t of
-                        TUInt (Just n) -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
-                        TCReg n        -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
-                      n = length bs'
-                      aps = [AIndex a id (EInt a $ fromIntegral i) | i <- [0..n-1]]
-                  in
-                    return (q, zip (map (:[]) aps) bs' ++ c)
-                (VInt bs, AVar a id) ->
-                  let t = typeof $ head ap
-                      bs' = case t of
-                        TUInt (Just n) -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
-                        TCReg n        -> unWrap $ setWidth (toSymbolic bs) $ fromIntegral n
-                      n = length bs'
-                      aps = [AIndex a id (EInt a $ fromIntegral i) | i <- [0..n-1]]
-                  in
-                    return (q, zip (map (:[]) aps) bs' ++ c)
-                _        -> error $ "Unexpected " ++ show expr' ++ " : " ++ show (head ap)
-          True  -> do
-              ps   <- ppSpec True expr >>= evalSpec
-              ps'  <- conjugate <$> primeGhosts ps
-              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
-              return ((locs, (ps, ps')):q, c)
-
-        formatResult llst aplst = do
-          qPS <- truncate (length llst) <$> (permute llst) <$> gets qheap
-          cPS <- basis <$> mapM evalAPAsBool aplst
-          return $ qPS <> cPS
-
-        evalAPAsBool ap = do
-          val <- evalExpr 1 (exprFromAP ap)
-          case val of
-            VBool b -> return $ toSymbolic b
-            _       -> error "Unexpected"
-
-        generatePost pslst clst =
-          let pslst' = map (uncurry interleave) pslst in
-            return $ (foldr (<>) (identity 0) pslst') <> basis clst
-{-
-          True -> do
-          | isQuantum (typeof $ head ap) = do
-          | not (isQuantum $ typeof $ head ap) = return ([], 0, 0)
-          | otherwise = do
-              ps   <- specToPS expr
-              ps'  <- conjugate <$> primeGhosts ps
-              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
-              return (locs, ps, ps')
-
-    evalCond (ap,expr)
-          | not (isQuantum $ typeof $ head ap) = return ([], 0, 0)
-          | otherwise = do
-              ps   <- specToPS expr
-              ps'  <- conjugate <$> primeGhosts ps
-              locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) ap
-              return (locs, ps, ps')
-
-        updateCState (ap,expr)
-          | isQuantum (typeof $ head ap) = return ()
-          | otherwise = do
-
-        updateState locs ps ps' = do
-          heap <- gets qheap
-          let ps''  = ps <> ps'
-          let (k,b) = splitAt (outDeg ps) (outVals ps'')
-          let st    = foldr go (outVals heap) lst where
-                lst          = zip locs (zip k b)
-                go (i,(p,d)) = set (prime i) p . set (dual i) d
-                set i p xs   = case splitAt i xs of
-                  (ls, _:rs) -> ls ++ (p:rs)
-                  _          -> error "Unexpected"
-          let heap' = heap { sde       = sde ps'',
-                             pathVars  = pathVars ps'',
-                             phasePoly = phasePoly ps'',
-                             outVals   = st }
-          modify $ \env -> env { qheap = heap' }
--}
-        permute xs ps =
-          let st   = outVals ps
-              pref = concatMap (\i -> [st!!(prime i), st!!(dual i)]) xs
-              suff = [x | (i,x) <- zip [0..] st, (i `div` 2) `notElem` xs]
-          in
-            ps { outVals = pref ++ suff }
-
-        truncate n ps =
-          let qubits = [n..outDeg ps `div` 2-1] in
-            foldr (\i -> traceOut (prime i) (dual i)) ps qubits
-
-        interleave ps ps' = ps'' { outVals = st } where
-          n    = outDeg ps
-          ps'' = ps <> ps'
-          st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
-
-        evalRefinements vals = foldr (<>) (identity 0) $ map go vals where
-          go val = case val of
-            VBool b -> predicate (toSymbolic b)
-            _                  -> error "Invalid value in classical predicate"
-            {-
-
-        applyRefinements ps vals = foldr go ps vals where
-          go val ps = case val of
-            VBool (Concrete b) -> if b then ps else 0 <> ps
-            VBool (Symbolic b) -> applyPredicate $ applyPredicate b ps
-            _                  -> error "Invalid value in classical predicate"
--}
-
         format s m e c =
           let t1 = formatFloatN ((fromIntegral $ m - s) / 10^12) 6
               t2 = formatFloatN ((fromIntegral $ e - m) / 10^12) 6
           in
             t1 ++ "/" ++ t2 ++ "/" ++ show c
+
+        toBool (VBool b) = toSymbolic b
+        toBool _         = error "Unexpected: non-Boolean value in guard"
+
+        concatRefs = foldr (<>) (identity 0) . map predicate
   
 -- | Compiles a triple to a path sum
-generateSummary :: [(ID, Type)] -> Maybe Type -> Assertion -> Assertion -> Simulator Summary
-generateSummary params returns pre post = do
+generateSummary :: [(ID, Type)] ->
+                   Maybe Type ->
+                   Assertion ElaboratedType ->
+                   Assertion ElaboratedType ->
+                   Simulator Summary
+generateSummary params returns preA postA = do
+  let pre  = heapVal preA
+  let post = heapVal postA
   -- Generate an initial state and save the environment
   outer <- get
   put $ globalCtx outer
@@ -1985,8 +1939,50 @@ generateSummary params returns pre post = do
           _              -> error "Unexpected"
 
 -- | Verifies a procedure pre/post condition
-checkAssertion :: [([AccessPath a], Expr a)] -> Simulator ()
-checkAssertion assertion = error "unimplemented"
+checkAssertion :: Assertion ElaboratedType -> Pathsum DMod2 -> Simulator (Bool, Int)
+checkAssertion asst ctx = do
+  -- Generate the quantum indices and associated states
+  (qidx, pps) <- unzip <$> mapM evalHeap (heapVal asst)
+
+  -- Prepare the symbolic assertion state and associated locations
+  let initPS = ctx <> (basis $ replicate (length $ guards asst) 1)
+  let specPS = foldr (<>) initPS . map (uncurry interleave) $ pps
+
+  -- Prepare the final state
+  statePS <- grind <$> formatResult (concat qidx) (guards asst)
+
+  -- Check
+  return $ uglyequiv (grind specPS) (grind statePS)
+
+  where evalHeap (aps, expr) = do
+          ps   <- specToPS expr
+          ps'  <- conjugate <$> primeGhosts ps
+          locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) aps
+          return (locs, (ps,ps'))
+
+        toBool (VBool b) = toSymbolic b
+        toBool _         = error "Unexpected: non-Boolean value in guard"
+
+        permute xs ps =
+          let st   = outVals ps
+              pref = concatMap (\i -> [st!!(prime i), st!!(dual i)]) xs
+              suff = [x | (i,x) <- zip [0..] st, (i `div` 2) `notElem` xs]
+          in
+            ps { outVals = pref ++ suff }
+
+        truncate n ps =
+          let qubits = [n..outDeg ps `div` 2-1] in
+            foldr (\i -> traceOut (prime i) (dual i)) ps qubits
+
+        interleave ps ps' = ps'' { outVals = st } where
+          n    = outDeg ps
+          ps'' = ps <> ps'
+          st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
+
+        formatResult llst clst = do
+          qPS <- truncate (length llst) <$> (permute llst) <$> gets qheap
+          cPS <- basis <$> mapM (fmap toBool . evalExpr 1) clst
+          return $ qPS <> cPS
   
 -- | Translates a spec expression to a pathsum
 specToPS :: Expr ElaboratedType -> Simulator (Pathsum DMod2)

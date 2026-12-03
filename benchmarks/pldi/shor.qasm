@@ -2,7 +2,7 @@ OPENQASM 3.0;
 
 include "stdgates.inc";
 
-const uint n = 6;
+const uint n = 3;
 
 @pre q ~> |qval:bit>, r ~> |rval:bit>, s ~> |tval:bit>
 @post q ~> |qval*rval+qval*tval+rval*tval>, r ~> |qval+rval>, s ~> |qval+tval>

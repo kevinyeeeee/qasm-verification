@@ -671,7 +671,7 @@ simAnnotated p annots stmt = case stmt of
 
 -- | Adapter for the older pathsum simulator's points-to based interface.
 legacyPoints :: Assertion a -> [([AccessPath a], Expr a)]
-legacyPoints a = pointsTo a ++ concatMap equality (guards a) where
+legacyPoints a = heapVal a ++ concatMap equality (guards a) where
   equality (EBOp _ lhs EqOp e) = case unwrap lhs of
     EVar c id -> [([AVar c id], e)]
     EIndex c (EVar _ id) i -> [([AIndex c id i], e)]
