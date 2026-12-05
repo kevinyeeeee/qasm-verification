@@ -24,7 +24,7 @@ import Data.Map.Merge.Strict
 import Data.Functor.Identity (Identity)
 
 import Data.Complex hiding (conjugate)
-import Data.Maybe (fromJust)
+import Data.Maybe (fromJust, fromMaybe)
 import Data.Bits
 import Data.List
 
@@ -232,7 +232,7 @@ type SymExecM m = StateT SimEnv m
 type Simulator = SymExecM IO
 
 -- | Store type
-type Store = Map ID Value
+type Store = Map ID Binding
 
 -- | Stack frames
 type Frame = [Store]
@@ -248,11 +248,11 @@ data SimEnv = SimEnv {
 } deriving (Show)
 
 -- Testing testing
-test_frame1 = [Map.fromList [("a", VBool (Right $ ofVar $ PVar 0))]]
-test_frame2 = [Map.fromList [("a", VBool (Right $ ofVar $ FVar "a"))]]
-test_frame3 = [Map.fromList [("c", VFloat 2.0),
-                             ("a", VBool (Right $ ofVar $ FVar "a"))]]
-test_frame4 = [Map.fromList [("d", VInt $ Right (SBits [ofVar (FVar "x"), ofVar (FVar "y") + ofVar (PVar 1)]))]]
+test_frame1 = [Map.fromList [("a", Binding TBool $ VBool (Right $ ofVar $ PVar 0))]]
+test_frame2 = [Map.fromList [("a", Binding TBool $ VBool (Right $ ofVar $ FVar "a"))]]
+test_frame3 = [Map.fromList [("c", Binding (TFloat Nothing) $ VFloat 2.0),
+                             ("a", Binding TBool $ VBool (Right $ ofVar $ FVar "a"))]]
+test_frame4 = [Map.fromList [("d", Binding (TInt $ Just 2) $ VInt $ Right (SBits [ofVar (FVar "x"), ofVar (FVar "y") + ofVar (PVar 1)]))]]
 
 test_env1 = SimEnv Map.empty [] test_frame1 (fresh .> hgate .> hgate) Map.empty
 test_env2 = SimEnv Map.empty [test_frame2] [Map.empty] (fresh .> hgate .> hgate) Map.empty
@@ -303,7 +303,7 @@ compress env = foldr go (qheap env, outDeg (qheap env), []) frames where
     let (ps', scoperef) = foldr absorb (ps, Map.empty) (Map.toList scope) in
       (ps', scoperef:scoperefs)
 
-  absorb (id, val) (ps, ref) = case symbolicVal val of
+  absorb (id, val) (ps, ref) = case symbolicVal (boundVal val) of
     Nothing -> (ps, ref)
     Just xs ->
       let ps' = ps { outDeg = outDeg ps + (length xs),
@@ -324,7 +324,7 @@ decompress env (ps, trim, refs) = env { inactive = inactive',
         updateFr  = map (uncurry update) . (uncurry zip)
         update    = merge preserveMissing dropMissing (zipWithMatched rule)
 
-        rule _ o (s,l) = updateSymbolic o (take l $ drop s $ outVals ps)
+        rule _ o (s,l) = o { boundVal = updateSymbolic (boundVal o) (take l $ drop s $ outVals ps) }
 
 -- | Simplifies a symbolic environment
 simplifyEnv :: Simulator ()
@@ -424,30 +424,34 @@ closeProcScope = modify $ \env -> env { active   = head (inactive env),
                                         ghosts   = tail $ ghosts env }
 
 -- | Finds a binding in the environment
-searchBinding :: ID -> Simulator Value
-searchBinding id = do
+lookupBinding :: ID -> Simulator Binding
+lookupBinding id = do
   res <- gets $ \env -> msum . map (Map.lookup id) $ (active env ++ [globals env])
   case res of
     Nothing -> error $ "Fatal: no binding found for " ++ show id
     Just v  -> return v
+
+-- | Looks up the value of a binding for expression evaluation.
+searchBinding :: ID -> Simulator Value
+searchBinding id = boundVal <$> lookupBinding id
 
 -- | Determines whether the current scope is global
 isTopLevel :: SimEnv -> Bool
 isTopLevel env = null (inactive env) && (length (active env) == 1)
 
 -- | Adds a binding to the environment
-declare :: Bool -> ID -> Value -> Simulator ()
-declare isGlobal id val = do
+declare :: Bool -> ID -> Type -> Value -> Simulator ()
+declare isGlobal id typ val = do
   env <- get
   let (b:bs) = active env
   case isGlobal && isTopLevel env of
-    True  -> put $ env { globals = Map.insert id val (globals env) }
-    False -> put $ env { active = (Map.insert id val b) : bs }
+    True  -> put $ env { globals = Map.insert id (Binding typ val) (globals env) }
+    False -> put $ env { active = (Map.insert id (Binding typ val) b) : bs }
 
 -- | Binds parameters of a function
 declareParams :: [(ID, Type)] -> [Value] -> Simulator ()
 declareParams params args = mapM_ go $ zip params args where
-  go ((id,_), val) = declare False id val
+  go ((id,typ), val) = declare False id typ val
 
 -- | Returns a fresh symbolic identifier for a variable
 freshen :: ID -> Simulator String
@@ -500,13 +504,13 @@ updateEnv :: ID -> Value -> Simulator ()
 updateEnv id val = modify $ \env -> env { active = go (active env) } where
   go []     = []
   go (x:xs) = case Map.lookup id x of
-    Just _  -> Map.insert id val x : xs
+    Just b  -> Map.insert id (b { boundVal = val }) x : xs
     Nothing -> x : go xs
 
 -- | Adds a summary to a procedure binding
 addSummary :: ID -> Summary -> Simulator ()
 addSummary id s = modify $ \env -> env { globals = go (globals env) } where
-  go = Map.adjust (\b -> b { summary = Just s }) id
+  go = Map.adjust (\b -> b { boundVal = (boundVal b) { summary = Just s } }) id
 
 -- | Assigns a value to an access path
 assignL :: SBool Var -> Value -> LValue -> Value -> Simulator ()
@@ -654,7 +658,6 @@ resetQ p i = modify $ \env -> env { qheap = reset (qheap env) } where
 measureQ :: Integral a => SBool Var -> a -> Simulator (SBool Var)
 measureQ p i = do
   modify $ \env -> env { qheap = measure (qheap env) }
-  simplifyEnv
   gets $ \env -> (outVals $ qheap env)!!(prime i)
   where measure = applyPControlled measureGate p [prime i, dual i]
 
@@ -768,7 +771,7 @@ compileGate cparams cargs qparams body = do
             ty <- evalType typ
             case v of
               VList list -> do
-                let iter ps val = declare False id val >> go ps stmt
+                let iter ps val = declare False id ty val >> go ps stmt
                 openScope
                 ret <- foldM iter ps list
                 closeScope
@@ -838,26 +841,26 @@ compileDef params body returns = do
           -- Apply the update and return
           modify $ \env -> env { qheap = ps'' }
 
-          simplifyEnv
+          --simplifyEnv
           return ret
 
         initializeQuantum (id, ty) = case ty of
           TQBit -> do
             n <- heapWidth
             modify $ \env -> env { qheap = qheap env <> identity 2 }
-            declare False id $ VLoc n
+            declare False id ty $ VLoc n
           TQReg m -> do
             n <- heapWidth
             let m' = fromIntegral m
             modify $ \env -> env { qheap = qheap env <> identity (2*m') }
-            declare False id $ VLocList [n..n+m'-1]
+            declare False id ty $ VLocList [n..n+m'-1]
             
         initializeClassical (id, ty) = do
           n <- gets $ outDeg . qheap
           let width = getWidth ty
           modify $ \env -> env { qheap = qheap env <> identity width }
           let bits = [ofVar (IVar i) | i <- [n..n+width - 1]]
-          declare False id $ formatBits ty bits
+          declare False id ty $ formatBits ty bits
 
         insertArg ps ((id, ty), val) =
           let bits = getBits (fromInteger $ getWidth ty) val in
@@ -1263,19 +1266,19 @@ simDecl decl = case decl of
   DIO _ name typ -> simDecl (DVar name typ Nothing False)
 
   DVar vid typ maybeExpr True -> do
-      _   <- evalType typ
+      typ <- evalType typ
       val <- evalExpr 1 $ fromJust maybeExpr
-      declare True vid val
+      declare True vid typ val
 
   DVar vid typ (Just expr) False -> do
-      _   <- evalType typ
+      typ <- evalType typ
       val <- evalExpr 1 expr
-      declare False vid val
+      declare False vid typ val
 
   DVar vid typ Nothing False -> do
       typ <- evalType typ
       val <- initializeVar vid typ
-      declare False vid val
+      declare False vid typ val
 
   DDef did dparams dreturns dbody -> do
     dreturns' <- mapM evalType dreturns
@@ -1283,8 +1286,8 @@ simDecl decl = case decl of
     --summary   <- case all (isSymbolic . snd) dparams' of
     --  True  -> Just <$> compileDef dparams' dbody dreturns'
     --  False -> return Nothing
-    --declare True did (VProc dparams' dreturns' dbody summary)
-    declare True did (VProc dparams' dreturns' dbody Nothing)
+    --declare True did (TProc (map snd dparams') dreturns') (VProc dparams' dreturns' dbody summary)
+    declare True did (TProc (map snd dparams') dreturns') (VProc dparams' dreturns' dbody Nothing)
 
   DGate gid gparams gqargs gbody -> do
     let params = zip gparams (repeat $ TFloat Nothing) ++
@@ -1292,7 +1295,7 @@ simDecl decl = case decl of
     summary  <- case null gparams of
       True -> Just <$> compileGate [] [] (zip gqargs $ repeat TQBit) gbody
       False -> return Nothing
-    declare True gid (VProc params Nothing gbody (fmap GateSummary summary))
+    declare True gid (TGate (length gparams) (length gqargs)) (VProc params Nothing gbody (fmap GateSummary summary))
 
   DExtern _ _ _ -> error "TODO"
 
@@ -1319,7 +1322,7 @@ simStmt p stmt = case stmt of
     openScope
     ret <- seqStmts $ map (simStmt p) stmts
     closeScope
-    simplifyEnv
+    --simplifyEnv
     return ret
 
   SWhile _ cond stmt         -> error "While loops currently unsupported"
@@ -1337,7 +1340,7 @@ simStmt p stmt = case stmt of
     ty <- evalType typ
     case v of
       VList list -> do
-        let iter val = declare False id val >> simStmt p stmt
+        let iter val = declare False id ty val >> simStmt p stmt
         openScope
         ret <- seqStmts $ map iter list
         closeScope
@@ -1437,7 +1440,7 @@ ppSpec quantum expr = case expr of
   EVarDec a id typ -> do
     typ' <- evalType typ
     val <- initializeVar id typ'
-    declare False id val
+    declare False id typ' val
     when quantum $ addGhosts (expandVars [val])
     return $ EVar a id
 
@@ -1607,7 +1610,7 @@ checkDecl pre post decl = case decl of
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) params
     openProcScope
     mapM_ declareParam params
-    sum <- checkStmt pre post body
+    sum <- checkStmt returns' pre post body
     closeProcScope
     tmpSum <- generateSummary params' returns' pre post
     return $ Just tmpSum
@@ -1616,7 +1619,7 @@ checkDecl pre post decl = case decl of
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) $ zip args (repeat TQBit)
     openProcScope
     mapM_ declareParam $ zip args (repeat TQBit)
-    sum <- checkStmt pre post body
+    sum <- checkStmt Nothing pre post body
     closeProcScope
     tmpSum <- generateSummary params' Nothing pre post
     return $ Just tmpSum
@@ -1624,7 +1627,7 @@ checkDecl pre post decl = case decl of
   where declareParam (id, typ) = do
           typ <- evalType typ
           val <- initializeVar id typ
-          declare False id val
+          declare False id typ val
   
 -- | Verifies a loop & executes it
 simWhileWithInv :: SBool Var ->
@@ -1635,16 +1638,19 @@ simWhileWithInv :: SBool Var ->
 simWhileWithInv p inv cond body = do
   liftIO $ putStrLn $ "Verifying loop"
 
+  outer <- get
+  liftIO $ putStrLn $ "State at beginning of loop: "
+  liftIO $ printEnv' outer
+
   -- Check the invariant
   (res, _) <- checkAssertion inv (predicate p)
 
-  -- Save the original state
-  outer <- get
+  liftIO $ putStrLn $ "Satisfies invariant? " ++ show res
 
   -- Generate the initial state
-  put $ globalCtx outer
-  mapM_ reinitialize (concatMap Map.toList $ reverse $ active outer)
+  reinitialize outer
 
+  -- Apply the invariant
   mapM evalPre (heapVal inv)
 
   -- Evaluate refinements
@@ -1656,28 +1662,55 @@ simWhileWithInv p inv cond body = do
   modify $ \env -> env { qheap = guard <> qheap env }
   simplifyEnv
 
+  -- Simulate the body
+  ret <- simStmt p body
+
+  simplifyEnv
+  tmp <- get
+  liftIO $ putStrLn $ "State after body: "
+  liftIO $ printEnv' tmp
+
   -- Check the invariant
   (res', _) <- checkAssertion inv guard
+
+  -- Generate the final state
+  reinitialize outer
+
+  -- Apply the invariant
+  mapM evalPre (heapVal inv)
+
+  -- Apply the exit guard
+  exitCond  <- (predicate . (1 + )) <$> (fmap toBool . evalExpr 1) cond
+  exitCond' <- primeGhosts exitCond
+  modify $ \env -> env { qheap = exitCond <> exitCond' <> qheap env }
+  simplifyEnv
+
+  env <- get
+  liftIO $ putStrLn $ "State at end of loop: "
+  liftIO $ printEnv' env
 
   case res && res' of
     True -> do
       liftIO $ putStrLn $ "  Success"
+
     False -> do
       liftIO $ putStrLn $ "  Failed"
 
-  put outer
-  return $ Nothing
+  return ret
 
-  where reinitialize (id,val) = initializeVar id (tyOf val) >>= declare False id
-        tyOf val              = case val of
-          VLoc _      -> TQBit
-          VLocList xs -> TQReg (toInteger $ length xs)
-          VInt _      -> TInt Nothing
-          VUInt _     -> TUInt Nothing
-          VBool _     -> TBool
-          VFloat _    -> TFloat Nothing
-          VCmplx _    -> TFloat Nothing
-          _           -> TUnit
+  where reinitialize env = do
+          put $ env { qheap = identity 0, active = [], fresher = Map.empty }
+          mapM_ reinitializeFrame $ reverse $ active env
+
+        reinitializeFrame fr = do
+          openScope
+          mapM_ reinitializeDecl $ Map.toList fr
+          
+        reinitializeDecl (id, bnd) = do
+          let typ = boundType bnd
+          val <- initializeVar id typ
+          declare False id typ val
+          --updateEnv id val
 
         evalPre (ap,expr) = case isQuantum (typeof $ head ap) of
           False -> do
@@ -1702,11 +1735,12 @@ simWhileWithInv p inv cond body = do
         toBool _         = error "Unexpected: non-Boolean value in guard"
           
 -- | Verifies a statement pre/post condition
-checkStmt :: Assertion ElaboratedType ->
+checkStmt :: Maybe Type ->
+             Assertion ElaboratedType ->
              Assertion ElaboratedType ->
              Stmt ElaboratedType ->
              Simulator (Maybe (Pathsum DMod2))
-checkStmt pre post stmt = do
+checkStmt returns pre post stmt = do
   start <- liftIO $ getCPUTime
 
   -- Generate the initial state
@@ -1724,7 +1758,7 @@ checkStmt pre post stmt = do
   -- Simulate the body
   ret <- simStmt 1 stmt
   case ret of
-    Just v  -> declare False "ret" v
+    Just v  -> declare False "ret" (fromMaybe TUnit returns) v
     Nothing -> return ()
 
   -- Check the final state
@@ -1833,20 +1867,20 @@ generateSummary params returns preA postA = do
           TQBit -> do
             n <- heapWidth
             modify $ \env -> env { qheap = qheap env <> ket [ofVar id, ofVar (id++"'")] }
-            declare False id $ VLoc n
+            declare False id ty $ VLoc n
           TQReg m -> do
             n <- heapWidth
             let m' = fromIntegral m
             let idxPair i = [ofVar (index id i), ofVar (index (id++"'") i)]
             modify $ \env -> env { qheap = qheap env <> ket (concatMap idxPair [0..m-1]) }
-            declare False id $ VLocList [n..n+m'-1]
+            declare False id ty $ VLocList [n..n+m'-1]
             
         initializeClassical (id, ty) = do
           n <- gets $ outDeg . qheap
           let width = getWidth ty
           let bits = [ofVar (FVar $ index id $ toInteger i) | i <- [0..width - 1]]
           modify $ \env -> env { qheap = qheap env <> basis bits }
-          declare False id $ formatBits ty bits
+          declare False id ty $ formatBits ty bits
 
         setCPath n ap expr =
           let id   = getID ap
@@ -1941,20 +1975,83 @@ generateSummary params returns preA postA = do
 -- | Verifies a procedure pre/post condition
 checkAssertion :: Assertion ElaboratedType -> Pathsum DMod2 -> Simulator (Bool, Int)
 checkAssertion asst ctx = do
+  {-
   -- Generate the quantum indices and associated states
   (qidx, pps) <- unzip <$> mapM evalHeap (heapVal asst)
 
-  -- Prepare the symbolic assertion state and associated locations
-  let initPS = ctx <> (basis $ replicate (length $ guards asst) 1)
-  let specPS = foldr (<>) initPS . map (uncurry interleave) $ pps
+  -- Prepare the symbolic assertion state
+  let initPS = ctx <> basis (replicate (length $ guards asst) 1)
+      specPS = grind $ foldr (<>) initPS . map (uncurry interleave) $ pps
 
   -- Prepare the final state
-  statePS <- grind <$> formatResult (concat qidx) (guards asst)
+  statePS <- formatResult (concat qidx) (guards asst)
 
   -- Check
-  return $ uglyequiv (grind specPS) (grind statePS)
+  return $ propto (grind specPS) (grind statePS)
+-}
+  
+  env <- get
+  -- Assertion-local names and constraints must not escape into simulation.
+  liftIO $ evalStateT check env
 
-  where evalHeap (aps, expr) = do
+  where check = do
+          -- Hide any exposed path variables
+          (gs, ga) <- reifyStore =<< gets globals
+          (as, aa) <- mapAndCollect reifyStore =<< gets active
+          (is, ia) <- mapAndCollect (mapAndCollect reifyStore) =<< gets inactive
+          modify $ \env -> env { globals = gs, active = as, inactive = is }
+          let aliases = ga ++ aa ++ ia
+
+          -- Generate the quantum indices and associated states
+          (qidx, pps) <- unzip <$> mapM evalHeap (heapVal asst)
+
+          -- Prepare the symbolic assertion state
+          let initPS = ctx <> basis (replicate (length $ guards asst) 1)
+              specPS = grind $ foldr (<>) initPS . map (uncurry interleave) $ pps
+
+          -- Prepare the final state
+          statePS <- formatResult (concat qidx) (guards asst)
+
+          -- Project out unused classical states and check equivalence
+          let unused = aliases \\ freeVars specPS
+          return $ propto specPS (grind $ sumover unused statePS)
+
+        mapAndCollect f xs = do
+          (ys, names) <- unzip <$> mapM f xs
+          return (ys, concat names)
+
+        reifyStore store = do
+          bs <- mapM reifyBinding store
+          return (fmap fst bs, concatMap snd $ Map.elems bs)
+
+        reifyBinding binding = do
+          (value, names) <- reifyValue (boundVal binding)
+          return (binding { boundVal = value }, names)
+
+        reifyValue (VList values) = do
+          (values', names) <- mapAndCollect reifyValue values
+          return (VList values', names)
+        reifyValue value = case symbolicVal value of
+          Nothing -> return (value, [])
+          Just bits -> do
+            (bits', names) <- mapAndCollect reifyBit bits
+            return (updateSymbolic value bits', names)
+
+        reifyBit bit
+          | any isPath (Set.toList $ vars bit) = do
+              name <- freshen "#assertion"
+              -- Classical observations share one name across ket and bra;
+              -- they must not be registered as quantum ghosts.
+              let observed = ofVar (FVar name)
+              -- applyPredicate preserves the meaning of heap-owned PVars.
+              modify $ \env -> env {
+                qheap = applyPredicate (1 + observed + bit) (qheap env) }
+              return (observed, [name])
+          | otherwise = return (bit, [])
+        isPath (PVar _) = True
+        isPath _ = False
+
+        evalHeap (aps, expr) = do
           ps   <- specToPS expr
           ps'  <- conjugate <$> primeGhosts ps
           locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) aps
@@ -1972,7 +2069,7 @@ checkAssertion asst ctx = do
 
         truncate n ps =
           let qubits = [n..outDeg ps `div` 2-1] in
-            foldr (\i -> traceOut (prime i) (dual i)) ps qubits
+            traceMany [(prime i, dual i) | i <- qubits] ps
 
         interleave ps ps' = ps'' { outVals = st } where
           n    = outDeg ps

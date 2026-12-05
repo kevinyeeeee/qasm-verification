@@ -27,7 +27,7 @@ import Feynman.Frontend.OpenQASM3.Syntax (unOpNode)
 import GHC.IO (unsafePerformIO)
 import System.CPUTime
 import Feynman.Timing
-import Feynman.Algebra.Pathsum.Balanced (uglyequiv)
+import Feynman.Algebra.Pathsum.Balanced (propto)
 
 type Simulator = StateT Env IO
 
@@ -711,7 +711,7 @@ simWhileWithInv inv p cond body = do
   --liftIO $ putStrLn $ "Permuted pathsum: " ++ show rearrangedPS
 
   -- Check that the current state satisfies the invariant
-  let (res,count) = uglyequiv (grind rearrangedPS) (grind invPS)
+  let (res,count) = propto (grind rearrangedPS) (grind invPS)
   when (not res) $ do
     liftIO $ putStrLn $ "Error: Initial state failed loop invariant check"
     liftIO $ putStrLn $ "  Invariant: " ++ show invPS
@@ -733,7 +733,7 @@ simWhileWithInv inv p cond body = do
   --liftIO $ putStrLn $ "Permuted: " ++ show (grind $ rearrangedPS')
 
   -- Check that the current state satisfies the invariant
-  let (res',count') = uglyequiv (grind rearrangedPS') (grind $ applyPredicate pred invPS)
+  let (res',count') = propto (grind rearrangedPS') (grind $ applyPredicate pred invPS)
   when (not res') $ do
     liftIO $ putStrLn $ "Error: Loop body failed to preserve invariant"
     liftIO $ putStrLn $ "  Invariant: " ++ show (grind $ applyPredicate pred invPS)
@@ -805,7 +805,7 @@ verifyDef' id pre post refs bindings body = do
 
   -- Checking
   middle <- liftIO $ getCPUTime
-  let (res,count) = uglyequiv (grind prePS) (grind postPS)
+  let (res,count) = propto (grind prePS) (grind postPS)
   case res of
     True -> do
       end <- liftIO $ getCPUTime

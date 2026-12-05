@@ -1412,12 +1412,13 @@ normalizeClifford sop = go $ sop .> hLayer .> hLayer where
 (~~*) :: (Eq g, Periodic g, Dyadic g) => Pathsum g -> Pathsum g -> Bool
 (~~*) a b = f a == f b where f = canonicalizeKet . grind . vectorize . (\a -> a <> dagger a)
 
+-- | Checks whether two arbitrary path sums are equal up to a scalar
 (~~=) :: Pathsum DMod2 -> Pathsum DMod2 -> Bool
-(~~=) a b = fst (uglyequiv a b)
+(~~=) a b = fst (propto a b)
 
 -- | Decision procedure for equivalence via fallback to variable expansion
-uglyequiv :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
-uglyequiv a b = if a' == b' then (True,0) else (res,0) where
+propto :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
+propto a b = if a' == b' then (True,0) else (res,0) where
   a' = dropScalars . reduce . vectorize . bind fv $ a
   b' = dropScalars . reduce . vectorize . bind fv $ b
 
@@ -1426,64 +1427,19 @@ uglyequiv a b = if a' == b' then (True,0) else (res,0) where
 
   fv = union (freeVars a) (freeVars b)
 
-  res = equalUpTo (simulate a' []) (simulate b' [])
+  res = proportional (simulate a' []) (simulate b' [])
 
   -- Equal up to a normalization factor shared by all terms
-  equalUpTo l r =
-    go Nothing $ Map.elems $ merge (mapMissing (\_ a -> (a,0))) (mapMissing (\_ b -> (0,b))) (zipWithMatched (\_ a b -> (a,b))) l r
+  proportional l r =
+    go $ Map.elems $ merge (mapMissing (\_ a -> (a,0))) (mapMissing (\_ b -> (0,b))) (zipWithMatched (\_ a b -> (a,b))) l r
 
-  go _ []         = True
-  go n ((0,0):xs) = go n xs
-  go _ ((0,_):xs) = False
-  go _ ((_,0):xs) = False
-  go n ((x,y):xs) = case (n, foo x y) of
-      (Nothing, 1)              -> go n xs
-      (Nothing, n)              -> go (Just n) xs
-      (Just n, n')              -> if (n == n') then go (Just n) xs else False
+  go []         = True
+  go ((0,0):xs) = go xs
+  go ((0,_):xs) = False
+  go ((_,0):xs) = False
+  go ((x,y):xs) = all (\(u,v) -> zero (u*y - x*v)) xs
 
-  foo x y =
-    let x' = Uni.evaluate (x*(Uni.conj x))
-        y' = Uni.evaluate (y*(Uni.conj y))
-    in
-      if y' == 0 then 0 else x' / y'
-{-
-uglyequiv :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
-uglyequiv a b = if a' == b' then (True,0) else (res,num) where
-  a' = dropScalars . reduce . vectorize . bind fv $ a
-  b' = dropScalars . reduce . vectorize . bind fv $ b
-
-  reduce x = let x' = canonicalizeKet . grind $ x in
-    if x == x' then x else reduce x'
-
-  fv = union (freeVars a) (freeVars b)
-
-  (res,num) = go a' b'
-
-  go a b | a == b               = (True, 0)
-         | outDeg a /= outDeg b = (False, 0)
-         | outDeg a == 0        =
-           let (l, n1) = simulate' a
-               (r, n2) = simulate' b
-           in
-             (l == r, n1+n2)
-         | otherwise            = (r1 && r2, n1+n2+2) where
-             (r1, n1) = go a0 b0
-             (r2, n2) = go a1 b1
-
-             i  = chooseIndex (a <> b) `mod` outDeg a
-
-             p0 = identity i <> bra [0] <> identity (outDeg a - 1 - i)
-             p1 = identity i <> bra [1] <> identity (outDeg a - 1 - i)
-
-             a0 = grind $ a .> p0
-             a1 = grind $ a .> p1
-             b0 = grind $ b .> p0
-             b1 = grind $ b .> p1
-
-  -- TODO: use set cover solver to find an output to expand which will reduce the
-  -- most high degree terms
-  chooseIndex _ = 0
--}             
+  zero z = z * 1 == 0
 
 -- | Checks identity by checking inputs iteratively
 isIdentity :: (Eq g, Periodic g, Dyadic g) => Pathsum g -> Bool

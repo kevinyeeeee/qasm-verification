@@ -32,7 +32,10 @@ extract (Q.Prog _ stmts) = go stmts where
  go (Q.SDeclare _ d:rest) = S.simDecl d >> go rest
  go (Q.SAnnotated _ [Q.Triple [(_,pre)] [(_,post)] _] (Q.SDeclare _ (Q.DDef _ params _ body)):_) = do
   S.openProcScope
-  forM_ params $ \(id,ty) -> S.evalType ty >>= S.initializeVar id >>= S.declare False id
+  forM_ params $ \(id,ty) -> do
+    ty' <- S.evalType ty
+    val <- S.initializeVar id ty'
+    S.declare False id ty' val
   ket <- S.specToPS pre
   bra <- S.primeGhosts ket
   modify $ \env -> env { S.qheap = interleave ket bra }

@@ -1,5 +1,5 @@
 OPENQASM 3.0;
-const uint n = 4;
+const uint n = 32;
 @pre q ~> |qval:uint[n]>
 @post q ~> sum{rval:uint[n]}.exp(2*qval*rval/(2^n))|rval>
 def qftn(qubit[n] q) {

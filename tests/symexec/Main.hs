@@ -90,8 +90,8 @@ runFile phase file = do
                 expectations = [drop 2 (words line) | line <- lines src, "// expect " `isPrefixOf` line]
                 check (name:spec) = case Map.lookup name store of
                   Nothing -> [name ++ ": missing binding"]
-                  Just val -> if checkValue val spec then [] else
-                    [name ++ ": expected " ++ unwords spec ++ ", got " ++ show val]
+                  Just binding -> if checkValue (boundVal binding) spec then [] else
+                    [name ++ ": expected " ++ unwords spec ++ ", got " ++ show (boundVal binding)]
                 check [] = ["empty expectation"]
                 checkValue val spec = case if "// exact-density-oracle" `elem` lines src
                   then observeDensity env val spec else Nothing of
