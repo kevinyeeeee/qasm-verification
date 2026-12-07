@@ -1639,8 +1639,6 @@ simWhileWithInv p inv cond body = do
   liftIO $ putStrLn $ "Verifying loop"
 
   outer <- get
-  liftIO $ putStrLn $ "State at beginning of loop: "
-  liftIO $ printEnv' outer
 
   -- Check the invariant
   (res, _) <- checkAssertion inv (predicate p)
@@ -1666,10 +1664,6 @@ simWhileWithInv p inv cond body = do
   ret <- simStmt p body
 
   simplifyEnv
-  tmp <- get
-  liftIO $ putStrLn $ "State after body: "
-  liftIO $ printEnv' tmp
-
   -- Check the invariant
   (res', _) <- checkAssertion inv guard
 
@@ -1684,10 +1678,6 @@ simWhileWithInv p inv cond body = do
   exitCond' <- primeGhosts exitCond
   modify $ \env -> env { qheap = exitCond <> exitCond' <> qheap env }
   simplifyEnv
-
-  env <- get
-  liftIO $ putStrLn $ "State at end of loop: "
-  liftIO $ printEnv' env
 
   case res && res' of
     True -> do
@@ -1755,11 +1745,17 @@ checkStmt returns pre post stmt = do
   modify $ \env -> env { qheap = guard <> qheap env }
   simplifyEnv
 
+  -- Collect the variables involved in the initial state
+  ivars <- collectFVars 
+
   -- Simulate the body
   ret <- simStmt 1 stmt
   case ret of
     Just v  -> declare False "ret" (fromMaybe TUnit returns) v
     Nothing -> return ()
+
+  -- Sum out the temporary classical values
+  sumTemporaries ivars
 
   -- Check the final state
   (res, count) <- checkAssertion post guard
@@ -1805,6 +1801,13 @@ checkStmt returns pre post stmt = do
         toBool _         = error "Unexpected: non-Boolean value in guard"
 
         concatRefs = foldr (<>) (identity 0) . map predicate
+
+        collectFVars = do
+          (ps, _, _) <- gets compress
+          return $ freeVars ps
+
+        sumTemporaries vars = modify $ \env -> env { qheap = go (qheap env) }
+          where go ps = sumover (freeVars ps \\ vars) ps
   
 -- | Compiles a triple to a path sum
 generateSummary :: [(ID, Type)] ->
