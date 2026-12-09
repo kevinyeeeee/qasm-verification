@@ -204,6 +204,10 @@ dropPhase sop = sop { phasePoly = 0 }
 dropAmplitude :: Pathsum g -> Pathsum g
 dropAmplitude sop = sop { sde = 0 }
 
+-- | Drops scalar factors
+dropScalar :: (Eq g, Num g) => Pathsum g -> Pathsum g
+dropScalar sop = sop { sde = 0, phasePoly = dropConstant $ phasePoly sop }
+
 -- | (For debugging) Returns the number of terms in a path sum
 numTerms :: Pathsum g -> Int
 numTerms sop = foldl' (+) (countTerms $ phasePoly sop) [countTerms f | f <- outVals sop]
@@ -991,19 +995,28 @@ applyOn g xs sop
   | inDeg g /= outDeg g  = error "ApplyOn: input & output dimensions don't match"
   | length xs /= inDeg g = error "ApplyOn: Index list not equal to in degree"
   | outDeg sop < inDeg g = error "ApplyOn: Can't apply operator on a smaller space"
-  | otherwise            = sop .> embeddedG where
-      embeddedG = embed g (outDeg sop - inDeg g) embedding embedding
-      embedding = \i -> xs!!i
+  | otherwise            =
+    let assocI  = [(IVar i, (outVals sop)!!j) | (i,j) <- zip [0..] xs]
+        assocP  = [(PVar i, ofVar (PVar $ i + pathVars sop)) | i <- [0..pathVars g - 1]]
+        mp      = Map.fromList $ assocI ++ assocP
+        sub v   = Map.findWithDefault (ofVar v) v mp
+        pp      = phasePoly sop + (substMany sub $ phasePoly g)
+        ovg     = map (substMany sub) $ outVals g
+        ov     = go (zip [0..] $ outVals sop) (sortBy cmp $ zip xs ovg) where
+          cmp a b = compare (fst a) (fst b)
+          go xs [] = snd . unzip $ xs
+          go ((i,old):xs) ((j,new):ys) = case i == j of
+            True  -> new:go xs ys
+            False -> old:go xs ((j,new):ys)
+     in
+      sop { sde = sde sop + sde g,
+            pathVars = pathVars sop + pathVars g,
+            phasePoly = pp,
+            outVals = ov }
 
 -- | Apply a controlled pathsum
 applyControlled :: (Eq g, Abelian g, Dyadic g) => Pathsum g -> Int -> [Int] -> Pathsum g -> Pathsum g
-applyControlled g ctrl xs sop
-  | inDeg g /= outDeg g      = error "ApplyOn: input & output dimensions don't match"
-  | length xs /= inDeg g     = error "ApplyOn: Index list not equal to in degree"
-  | outDeg sop < inDeg g + 1 = error "ApplyOn: Can't apply operator on a smaller space"
-  | otherwise                = sop .> embeddedCtrlG where
-      embeddedCtrlG = embed (controlled g) (outDeg sop - (inDeg g + 1)) embedding embedding
-      embedding     = \i -> (ctrl:xs)!!i
+applyControlled g ctrl xs sop = applyOn (controlled g) (ctrl:xs) sop
 
 -- | Apply a pathsum controlled on a predicate
 applyPControlled :: (Eq g, Abelian g, Dyadic g) => Pathsum g -> SBool Var -> [Int] -> Pathsum g -> Pathsum g
@@ -1419,8 +1432,8 @@ normalizeClifford sop = go $ sop .> hLayer .> hLayer where
 -- | Decision procedure for equivalence via fallback to variable expansion
 propto :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
 propto a b = if a' == b' then (True,0) else (res,0) where
-  a' = dropScalars . reduce . vectorize . bind fv $ a
-  b' = dropScalars . reduce . vectorize . bind fv $ b
+  a' = dropScalar . reduce . vectorize . bind fv $ a
+  b' = dropScalar . reduce . vectorize . bind fv $ b
 
   reduce x = let x' = canonicalizeKet . grind $ x in
     if x == x' then x else reduce x'
