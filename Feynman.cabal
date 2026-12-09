@@ -14,7 +14,10 @@ category:            Quantum
 build-type:          Simple
 cabal-version:       1.24
 
-extra-source-files:  tests/symexec/programs/*.qasm,
+extra-source-files:  tests/assertions/programs/*.qasm,
+                     tests/assertions/README.md,
+                     tests/assertions/standalone.py,
+                     tests/symexec/programs/*.qasm,
                      tests/symexec/README.md,
                      tests/symexec/AUDIT.md,
                      tests/symexec/RESULTS.txt,
@@ -247,5 +250,17 @@ test-suite symexec-audit
                        base,
                        containers,
                        directory,
+                       mtl
+  default-language:    Haskell2010
+
+test-suite assertion-regression
+  type:                exitcode-stdio-1.0
+  ghc-options:         -rtsopts
+  main-is:             Main.hs
+  hs-source-dirs:      tests/assertions
+  build-depends:       Feynman,
+                       base,
+                       directory,
+                       filepath,
                        mtl
   default-language:    Haskell2010
