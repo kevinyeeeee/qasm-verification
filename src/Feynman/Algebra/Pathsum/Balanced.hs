@@ -1454,6 +1454,23 @@ propto a b = if a' == b' then (True,0) else (res,0) where
 
   zero z = z * 1 == 0
 
+-- | Alternative procedure which checks equality by checking
+--   whether for every value of free variables the inner product
+--   of (normalized) a and b is 1. Requires that a or b is rank one
+traceEquals :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
+traceEquals a b = if (a' == b') then (True,0) else (tr == norm,0) where
+  a' = dropScalar . reduce $ a
+  b' = dropScalar . reduce $ b
+  reduce x = let x' = canonicalizeKet . grind $ x in
+    if x == x' then x else reduce x'
+  tr    = grind $ sumover fv $ a' .> dagger b'
+  normA = grind $ sumover fv $ traceAll a'
+  normB = grind $ sumover fv $ traceAll b'
+  norm  = grind $ normA <> normB
+  fv    = union (freeVars a) (freeVars b)
+  traceAll ps = ps .> tracer where
+    tracer = foldr (<>) (identity 0) $ replicate (outDeg ps `div` 2) epsilon
+
 -- | Checks identity by checking inputs iteratively
 isIdentity :: (Eq g, Periodic g, Dyadic g) => Pathsum g -> Bool
 isIdentity sop
