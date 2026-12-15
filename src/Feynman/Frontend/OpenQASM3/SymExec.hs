@@ -2244,14 +2244,14 @@ checkAssertion' asst ctx = do
   outPS'                <- conjugate <$> primeGhosts outPS
   ctx'                  <- primeGhosts ctx
   let outputs = basis $ replicate (2 * length guards) 1
-  let specPS = ctx <> ctx' <> interleave outPS outPS' <> outputs
+  let specPS = reduce $ ctx <> ctx' <> interleave outPS outPS' <> outputs
 
   -- Prepare the final state
   let unused = aliases \\ freeVars outPS
-  statePS <- liftM (sumover unused) $ formatResult qidx guards
+  statePS <- liftM (reduce . sumover unused) $ formatResult qidx guards
 
   -- Early exit via a simple check
-  if reduce specPS == reduce statePS
+  if specPS == statePS
     then return (True, 0)
     else traceEquiv statePS specPS ghostVars
 
