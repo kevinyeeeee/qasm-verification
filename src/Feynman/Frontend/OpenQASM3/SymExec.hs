@@ -1601,7 +1601,7 @@ simAnnotated p annots stmt = case (annots, stmt) of
   ([Assert a], SWhile _ cond body) ->
     simWhileWithInv p a cond body
   ([Assert a], _) -> do
-    checkAssertion a (predicate p)
+    checkAssertion' a (predicate p)
     simStmt p stmt
 
 -- | Verifies a procedure pre/post condition
@@ -1616,7 +1616,7 @@ checkDecl pre post decl = case decl of
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) params
     openProcScope
     mapM_ declareParam params
-    sum <- checkStmt returns' pre post body
+    sum <- checkStmt' returns' pre post body
     closeProcScope
     tmpSum <- generateSummary params' returns' pre post
     return $ Just tmpSum
@@ -1625,7 +1625,7 @@ checkDecl pre post decl = case decl of
     params'  <- traverse (\(a, x) -> (,) a <$> evalType x) $ zip args (repeat TQBit)
     openProcScope
     mapM_ declareParam $ zip args (repeat TQBit)
-    sum <- checkStmt Nothing pre post body
+    sum <- checkStmt' Nothing pre post body
     closeProcScope
     tmpSum <- generateSummary params' Nothing pre post
     return $ Just tmpSum
@@ -1649,7 +1649,7 @@ simWhileWithInv p inv cond body = do
   --runLocal (showAsst inv)
 
   -- Check the invariant
-  (res, _) <- checkAssertion inv (predicate p)
+  (res, _) <- checkAssertion' inv (predicate p)
 
   liftIO $ putStrLn $ "Satisfies invariant? " ++ show res
 
@@ -1673,7 +1673,7 @@ simWhileWithInv p inv cond body = do
 
   simplifyEnv
   -- Check the invariant
-  (res', _) <- checkAssertion inv guard
+  (res', _) <- checkAssertion' inv guard
 
   -- Generate the final state
   reinitialize outer
@@ -1740,8 +1740,6 @@ checkStmt :: Maybe Type ->
              Simulator (Maybe (Pathsum DMod2))
 checkStmt returns pre post stmt = do
   start <- liftIO $ getCPUTime
-
- -- runLocal (ppAsst True pre >>= showAsst)
 
   -- Generate the initial state
   mapM evalPre (heapVal pre)
@@ -1988,21 +1986,6 @@ generateSummary params returns preA postA = do
 -- | Verifies a procedure pre/post condition
 checkAssertion :: Assertion ElaboratedType -> Pathsum DMod2 -> Simulator (Bool, Int)
 checkAssertion asst ctx = do
-  {-
-  -- Generate the quantum indices and associated states
-  (qidx, pps) <- unzip <$> mapM evalHeap (heapVal asst)
-
-  -- Prepare the symbolic assertion state
-  let initPS = ctx <> basis (replicate (length $ guards asst) 1)
-      specPS = grind $ foldr (<>) initPS . map (uncurry interleave) $ pps
-
-  -- Prepare the final state
-  statePS <- formatResult (concat qidx) (guards asst)
-
-  -- Check
-  return $ propto (grind specPS) (grind statePS)
--}
- -- runLocal (showAsst asst)
   
   env <- get
   -- Assertion-local names and constraints must not escape into simulation.
@@ -2023,12 +2006,15 @@ checkAssertion asst ctx = do
           let initPS = ctx <> basis (replicate (length $ guards asst) 1)
               specPS = grind $ foldr (<>) initPS . map (uncurry interleave) $ pps
 
+          -- Calculate the final guards
+          guards <- mapM (fmap toBool . evalExpr 1) $ guards asst
+
           -- Prepare the final state
-          statePS <- formatResult (concat qidx) (guards asst)
+          statePS <- formatResult (concat qidx)
 
           -- Project out unused classical states and check equivalence
           let unused = aliases \\ freeVars specPS
-          return $ traceEquals specPS (grind $ sumover unused statePS)
+          return $ traceEquals specPS (grind $ sumover unused statePS) guards
 
         mapAndCollect f xs = do
           (ys, names) <- unzip <$> mapM f xs
@@ -2090,10 +2076,9 @@ checkAssertion asst ctx = do
           ps'' = ps <> ps'
           st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
 
-        formatResult llst clst = do
+        formatResult llst = do
           qPS <- truncate (length llst) <$> (permute llst) <$> gets qheap
-          cPS <- basis <$> mapM (fmap toBool . evalExpr 1) clst
-          return $ qPS <> cPS
+          return $ qPS
 
 -- | Encapsulates all path variables visible on the store
 encapsulateP :: Simulator ([ID])
@@ -2139,29 +2124,163 @@ encapsulateP = do
         isPath (PVar _) = True
         isPath _ = False
 
--- | Generates an assertion state
-psOfAssertion :: Assertion ElaboratedType -> Pathsum DMod2 -> Simulator ([Int], Pathsum DMod2)
-psOfAssertion asst ctx = do
-  env <- get
-  
-  -- Generate the quantum indices and associated states
-  (qidx, pps) <- unzip <$> mapM evalHeap (heapVal asst)
+-- | Alternative procedure which checks equality by checking
+--   whether for every value of free variables the inner product
+--   of (normalized) a and b is 1. Requires that a or b is rank one
+traceEquals :: Pathsum DMod2 -> Pathsum DMod2 -> [SBool Var] -> (Bool,Int)
+traceEquals a b c = if (a' == b') then (True,0) else (tr == norm,0) where
+  a' = dropScalar . reduce $ a <> basis (replicate (2 * (length c)) 1)
+  b' = dropScalar . reduce $ b <> basis (concatMap (\a -> [a,a]) c)
+  reduce x = let x' = canonicalizeKet . grind $ x in
+    if x == x' then x else reduce x'
+  tr    = grind $ sumover fv $ a' .> dagger b'
+  normA = grind $ sumover fv $ traceAll a'
+  normB = grind $ sumover fv $ traceAll b'
+  norm  = grind $ normA <> normB
+  fv    = union (freeVars a) (freeVars b)
+  traceAll ps = ps .> tracer where
+    tracer = foldr (<>) (identity 0) $ replicate (outDeg ps `div` 2) epsilon
 
-  -- Prepare the symbolic assertion state
-  let ghostV = concatMap (\v -> [v, v ++ "'"]) $ concat (ghosts env)
-  let initPS = ctx <> ket (map (ofVar) ghostV)
-  let specPS = grind $ foldr (<>) initPS . map (uncurry interleave) $ pps
-
-  return (concat qidx ++ map (\_ -> -1) ghostV, sumover ghostV specPS)
+-- | Generates a pure heap state from an assertion
+psOfAssertion :: Assertion ElaboratedType -> Simulator ([Int], Pathsum DMod2, [SBool Var])
+psOfAssertion asst = do
+  (qidx, ps) <- unzip <$> mapM evalHeap (heapVal asst)
+  guards     <- mapM (fmap toBool . evalExpr 1) (guards asst)
+  return (concat qidx, foldr (<>) (identity 0) ps, guards)
 
   where evalHeap (aps, expr) = do
           ps   <- specToPS expr
-          ps'  <- conjugate <$> primeGhosts ps
           locs <- concat <$> mapM (evalAP 1 >=> resolveLoc) aps
-          return (locs, (ps,ps'))
+          return (locs, ps)
 
         toBool (VBool b) = toSymbolic b
         toBool _         = error "Unexpected: non-Boolean value in guard"
+
+-- | Verifies a statement pre/post condition
+checkStmt' :: Maybe Type ->
+             Assertion ElaboratedType ->
+             Assertion ElaboratedType ->
+             Stmt ElaboratedType ->
+             Simulator (Maybe (Pathsum DMod2))
+checkStmt' returns pre post stmt = do
+  start <- liftIO $ getCPUTime
+
+  -- Preprocess to add ghost variables
+  pre'      <- ppAsst True pre
+  post'     <- ppAsst True post
+  
+  -- Generate the initial state
+  (qidx, inPS, inGuards) <- runLocal (psOfAssertion pre')
+
+  -- Insert the initial state
+  inPS'     <- conjugate <$> primeGhosts inPS
+  assignQ qidx inPS inPS'
+
+  -- Apply the guards
+  let refs = foldMap predicate inGuards
+  refs' <- primeGhosts refs
+  modify $ \env -> env { qheap = refs <> refs' <> qheap env }
+  simplifyEnv
+
+  -- Collect the variables involved in the initial state for later
+  allVars   <- collectFVars 
+
+  -- Simulate the body
+  ret <- simStmt 1 stmt
+  case ret of
+    Just v  -> declare False "ret" (fromMaybe TUnit returns) v
+    Nothing -> return ()
+
+  -- Sum out the temporary classical values
+  sumTemporaries allVars
+
+  middle <- liftIO $ ret `seq` getCPUTime
+
+  -- Check the final state
+  (res, count) <- runLocal $ checkAssertion' post' refs
+
+  case res of
+    True -> do
+      end <- liftIO $ getCPUTime
+      liftIO $ putStrLn $ "  Success (" ++
+                          (format start middle end count) ++ ")"
+      return Nothing
+    False -> do
+      end <- liftIO $ getCPUTime
+      liftIO $ putStrLn $ "  Failed (" ++
+                          (format start middle end count) ++ ")"
+      return Nothing
+
+  where assignQ locs ps ps' = do
+          heap <- gets qheap
+          let heap' = applyOn (overwrite' ps) (map prime locs) $
+                      applyOn (overwrite' ps') (map dual locs) heap
+          modify $ \env -> env { qheap = heap' }
+
+        format s m e c =
+          let t1 = formatFloatN ((fromIntegral $ m - s) / 10^12) 6
+              t2 = formatFloatN ((fromIntegral $ e - m) / 10^12) 6
+          in
+            t1 ++ "/" ++ t2 ++ "/" ++ show c
+
+        collectFVars = do
+          (ps, _, _) <- gets compress
+          return $ freeVars ps
+
+        sumTemporaries vars = modify $ \env -> env { qheap = go (qheap env) }
+          where go ps = sumover (freeVars ps \\ vars) ps
+
+-- | Verifies a procedure pre/post condition
+checkAssertion' :: Assertion ElaboratedType -> Pathsum DMod2 -> Simulator (Bool, Int)
+checkAssertion' asst ctx = do
+  -- Hide any exposed path variables
+  aliases <- encapsulateP
+
+  -- Collect the ghost context
+  ghostVars <- concat <$> gets ghosts
+
+  -- Generate the spec state
+  (qidx, outPS, guards) <- runLocal (psOfAssertion asst)
+  outPS'                <- conjugate <$> primeGhosts outPS
+  ctx'                  <- primeGhosts ctx
+  let outputs = basis $ replicate (2 * length guards) 1
+  let specPS = ctx <> ctx' <> interleave outPS outPS' <> outputs
+
+  -- Prepare the final state
+  let unused = aliases \\ freeVars outPS
+  statePS <- liftM (sumover unused) $ formatResult qidx guards
+
+  -- Early exit via a simple check
+  if reduce specPS == reduce statePS
+    then return (True, 0)
+    else traceEquiv statePS specPS ghostVars
+
+  where traceEquiv state spec gvars = do
+          -- Collect the variable context
+          let allVars = union (freeVars state) (freeVars spec)
+          let storeVars = allVars \\ (gvars ++ map (++ "'") gvars)
+
+          -- Compute the norms
+          let normSpec  = sumover gvars $ traceAll $ unprime gvars spec
+          let normState = sumover gvars $ traceAll $ unprime gvars state
+          let normEq    = sumover storeVars $ normSpec <> normState
+
+          -- Produce the projected state trace
+          let vs       = gvars ++ map (++ "'") gvars ++ storeVars
+          let normProj = sumover vs $ traceAll $ state .> dagger spec
+
+          -- Check equivalence
+          let a = grind normProj
+          let b = grind normEq
+          if a == b
+            then return (True,0)
+            else let (a',n) = simulate' a
+                     (b',m) = simulate' b
+                 in
+                   return (a' == b', n+m)
+
+        traceAll ps = ps .> tracer where
+          tracer = mconcat $ replicate (outDeg ps `div` 2) epsilon
 
         permute xs ps =
           let st   = outVals ps
@@ -2175,14 +2294,28 @@ psOfAssertion asst ctx = do
             traceMany [(prime i, dual i) | i <- qubits] ps
 
         interleave ps ps' = ps'' { outVals = st } where
-          n    = outDeg ps
+          n   = outDeg ps
           ps'' = ps <> ps'
-          st   = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
+          st  = map ((outVals ps'')!!) . concatMap (\i -> [i,n+i]) $ [0..n-1]
 
-        formatResult llst clst = do
+        formatResult llst guards = do
           qPS <- truncate (length llst) <$> (permute llst) <$> gets qheap
-          cPS <- basis <$> mapM (fmap toBool . evalExpr 1) clst
-          return $ qPS <> cPS
+          return $ qPS <> foldMap (\p -> basis [p,p]) guards
+
+        reduce = dropScalar . go where
+          go x = let x' = canonicalizeKet . grind $ x in
+            if x == x' then x else go x'
+
+        unprime vs ps =
+          let go var = case var of
+                FVar v ->
+                  let (v',s) = splitAt (length v - 1) v in
+                    if s == "'" && v' `elem` vs then FVar v' else FVar v
+                _ -> var
+          in
+            ps { phasePoly = substMany (ofVar . go) (phasePoly ps),
+                 outVals   = map (substMany (ofVar . go)) (outVals ps) }
+
 
 -- | Runs a Simulator computation on a local copy of the environment
 runLocal :: Simulator a -> Simulator a
@@ -2191,7 +2324,7 @@ runLocal comp = get >>= liftIO . (evalStateT comp)
 -- | Temporary, for debugging
 showAsst :: Assertion ElaboratedType -> Simulator ()
 showAsst asst = do
-  (idx, ps) <- psOfAssertion asst (identity 0)
+  (idx, ps, _) <- psOfAssertion asst
   liftIO $ putStrLn $ "Assertion state: " ++ show ps
   liftIO $ putStrLn $ "Indices: " ++ show idx
   

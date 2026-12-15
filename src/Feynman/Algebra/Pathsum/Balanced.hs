@@ -1454,23 +1454,6 @@ propto a b = if a' == b' then (True,0) else (res,0) where
 
   zero z = z * 1 == 0
 
--- | Alternative procedure which checks equality by checking
---   whether for every value of free variables the inner product
---   of (normalized) a and b is 1. Requires that a or b is rank one
-traceEquals :: Pathsum DMod2 -> Pathsum DMod2 -> (Bool,Int)
-traceEquals a b = if (a' == b') then (True,0) else (tr == norm,0) where
-  a' = dropScalar . reduce $ a
-  b' = dropScalar . reduce $ b
-  reduce x = let x' = canonicalizeKet . grind $ x in
-    if x == x' then x else reduce x'
-  tr    = grind $ sumover fv $ a' .> dagger b'
-  normA = grind $ sumover fv $ traceAll a'
-  normB = grind $ sumover fv $ traceAll b'
-  norm  = grind $ normA <> normB
-  fv    = union (freeVars a) (freeVars b)
-  traceAll ps = ps .> tracer where
-    tracer = foldr (<>) (identity 0) $ replicate (outDeg ps `div` 2) epsilon
-
 -- | Checks identity by checking inputs iteratively
 isIdentity :: (Eq g, Periodic g, Dyadic g) => Pathsum g -> Bool
 isIdentity sop
@@ -1619,7 +1602,8 @@ amplitude o sop i = (simulate (bra (map constant o) * sop) i)![]
 -- | Simulates a pathsum on a given input
 simulate' :: Pathsum DMod2 -> (Cyclotomic DyadicRational, Int)
 simulate' = go
-  where go ps  = case grind ps of
+  where go      = go' . grind
+        go' ps  = case ps of
           (Pathsum k 0 0 0 p []) ->
             let phase     = pathPhase ps
                 magnitude = pathMagnitude ps
@@ -1630,7 +1614,7 @@ simulate' = go
                 (p0',n0) = go p0
                 (p1',n1) = go p1
             in
-              (p0' + p1', n0+n1)
+              (p0' + p1', 2+n0+n1)
           _                      -> error "Incompatible dimensions"
 
 -- | Set cover solver
