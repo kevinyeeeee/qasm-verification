@@ -1591,8 +1591,7 @@ simAnnotated :: SBool Var -> [Annotation ElaboratedType] -> Stmt ElaboratedType 
 simAnnotated p annots stmt = case (annots, stmt) of
   ([Triple pre post], SDeclare _ decl) -> do
     -- Run in a temporary environment
-    outer <- get
-    sum <- liftIO $ evalStateT (checkDecl pre post decl) (globalCtx outer)
+    sum <- runLocal $ checkDecl pre post decl
     simDecl decl
     case (decl, sum) of
       (DDef { }, Just sum) -> addSummary (declID decl) sum
@@ -1601,7 +1600,7 @@ simAnnotated p annots stmt = case (annots, stmt) of
   ([Assert a], SWhile _ cond body) ->
     simWhileWithInv p a cond body
   ([Assert a], _) -> do
-    checkAssertion' a (predicate p)
+    runLocal $ checkAssertion' a (predicate p)
     simStmt p stmt
 
 -- | Verifies a procedure pre/post condition
